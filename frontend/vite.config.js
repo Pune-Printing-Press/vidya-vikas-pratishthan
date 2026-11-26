@@ -11,6 +11,9 @@ export default defineConfig(({ mode }) => {
     envDir: projectRoot,
     plugins: [react()],
     server: {
+      fs: {
+        allow: [projectRoot],
+      },
       proxy: {
         "/api": {
           target: "http://localhost:8000",
