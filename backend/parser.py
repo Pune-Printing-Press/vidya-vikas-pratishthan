@@ -27,11 +27,14 @@ ROMAN = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii
 # --------------------------------------------------------------------------- line patterns
 
 RE_PAGE_NUMBER = re.compile(rf"^(?:page\s*)?{NUM}$", re.I)
+LNUM = rf"{NUM}(?:\.{NUM})?"  # lesson number: "3" or "1.2"
 RE_TOC_LINE = re.compile(
-    rf"^({NUM})\s*[.)]?\s+(\D.{{2,90}}?)\s*(?:\.{{2,}}|…+|-{{2,}}|\s)\s*({NUM})(?:\s*(?:[-–]|to|ते)\s*{NUM})?$"
+    rf"^({LNUM})\s*[.)]?\s+(\D.{{2,90}}?)\s*(?:\.{{2,}}|…+|-{{2,}}|\s)\s*({NUM})(?:\s*(?:[-–]|to|ते)\s*{NUM})?$"
 )
 # A contents line whose page numbers are unreadable (OCR): "2. वर्गसमीकरणे ...... ५ भम 30 54"
-RE_TOC_LOOSE = re.compile(rf"^({NUM})\s*[.)]?\s+([^\d.…][^.…]{{2,90}}?)\s*(?:\.{{4,}}|…{{2,}})")
+RE_TOC_LOOSE = re.compile(rf"^({LNUM})\s*[.)]?\s+([^\d.…][^.…]{{2,90}}?)\s*(?:\.{{4,}}|…{{2,}})")
+# A contents line numbered unit.lesson whose page number was printed apart: "1.2 The Thief’s Story"
+RE_TOC_DOTTED = re.compile(rf"^({NUM}\.{NUM})\s+([^\d\s].{{2,90}})$")
 RE_LESSON_KEYWORD = re.compile(
     rf"^(?:lesson|chapter|unit|पाठ|प्रकरण|धडा|घटक)\s*(?:no\.?|क्र(?:मांक)?\.?)?\s*[:.\-–]?\s*({NUM})\s*[:.\-–)]?\s*(.*)$",
     re.I,
@@ -67,7 +70,7 @@ RE_TOTAL_MARKS = re.compile(rf"(?:total\s*marks|max(?:imum)?\.?\s*marks|marks|�
 HEADING_MAX_LEN = 60
 RE_EXERCISE = re.compile(
     r"^(?:\W*)(?:exercises?|textbook\s+(?:exercises?|questions?)|questions?\s*(?:and|&)?\s*exercises?|"
-    r"practice\s*set|problem\s*set|सराव\s*संच|संकीर्ण\s*प्रश्नसंग्रह|"
+    r"practice\s*set|problem\s*set|english\s+workshop|सराव\s*संच|संकीर्ण\s*प्रश्नसंग्रह|"
     r"स्वाध्याय|पाठ्यपुस्तकातील\s+(?:प्रश्न|स्वाध्याय)|पाठ्यपुस्तकातील\s+कृती)\b",
     re.I,
 )
@@ -134,6 +137,11 @@ def clean(text: str) -> str:
 
 def to_int(value: str) -> int:
     return int(value.translate(DEV_DIGITS))
+
+
+def lesson_no(text: str) -> str:
+    """'०३' -> '3', '1.02' -> '1.2'."""
+    return ".".join(str(to_int(part)) for part in text.split("."))
 
 
 def norm_title(text: str) -> str:
@@ -229,7 +237,7 @@ class DocumentParser:
     def __init__(self, source_type: str, language: str):
         self.source_type = source_type
         self.language = language
-        self.toc: Dict[int, str] = {}
+        self.toc: Dict[str, str] = {}  # lesson number ("3", "1.2") -> title, in book order
         self.lesson_number = ""
         self.lesson_title = ""
         self.lesson_seen = source_type == "question_paper"
@@ -251,25 +259,48 @@ class DocumentParser:
     # ----------------------------------------------------------------- lessons / regions
 
     def read_toc(self, pages: List[Tuple[int, str]]) -> set:
-        toc_pages = set()
+        """Reads the contents page: the early page with the most contents-like lines, plus adjacent
+        pages that continue it (a syllabus table elsewhere can also look like a contents list)."""
+        found: Dict[int, list] = {}
         for page, text in pages[:20]:
-            entries = [RE_TOC_LINE.match(clean(line)) or RE_TOC_LOOSE.match(clean(line)) for line in text.splitlines()]
+            # "1.2 Title" lines without page numbers only count on a page headed Contents/Index.
+            dotted = bool(re.search(r"(?i)\b(?:contents|index)\b|अनुक्रमणिका|अनुक्रम", text))
+            entries = [
+                RE_TOC_LINE.match(clean(line))
+                or RE_TOC_LOOSE.match(clean(line))
+                or (RE_TOC_DOTTED.match(clean(line)) if dotted else None)
+                for line in text.splitlines()
+            ]
             entries = [m for m in entries if m]
             if len(entries) >= 4:
+                found[page] = entries
+        if not found:
+            return set()
+        best = max(found, key=lambda page: len(found[page]))
+        toc_pages = {best}
+        for step in (-1, 1):
+            page = best + step
+            while page in found:
                 toc_pages.add(page)
-                for match in entries:
-                    title = split_marks(match.group(2).strip(" .…-"))[0]
-                    if len(norm_title(title)) >= 3:
-                        self.toc.setdefault(to_int(match.group(1)), title)
+                page += step
+        for page in sorted(toc_pages):
+            for match in found[page]:
+                title = split_marks(match.group(2).strip(" .…-"))[0]
+                if len(norm_title(title)) >= 3:
+                    self.toc.setdefault(lesson_no(match.group(1)), title)
         return toc_pages
 
     def lesson_start(self, line: str, position: int) -> Optional[Tuple[str, str]]:
         match = RE_LESSON_KEYWORD.match(line)
         if match and len(line) <= 100:
             number = str(to_int(match.group(1)))
-            title = match.group(2).strip() or self.toc.get(int(number), "")
+            title = match.group(2).strip() or self.toc.get(number, "")
             return number, title
-        if position > 5 or len(line) > 90 or "?" in line:
+        if len(line) > 90 or "?" in line:
+            return None
+        # A numbered ALL-CAPS heading can sit anywhere on a two-column page ("2. LOCATION AND EXTENT").
+        caps_heading = bool(self.toc) and bool(RE_TOP_NUM.match(line)) and line.upper() == line and len(line) >= 10
+        if position > 5 and not caps_heading:
             return None
         match = RE_TOP_NUM.match(line)
         if self.toc:
@@ -277,12 +308,20 @@ class DocumentParser:
             if len(key) >= 4:
                 for number, title in self.toc.items():
                     if norm_title(title) == key:
-                        return str(number), title
-                # OCR'd headings are not exact ("चल्ांतील" for "चलांतील"): accept a close match for the next lesson.
-                current = int(self.lesson_number) if self.lesson_number.isdigit() else 0
-                title = self.toc.get(current + 1)
-                if title and len(key) >= 6 and SequenceMatcher(None, norm_title(title), key).ratio() >= 0.85:
-                    return str(current + 1), title
+                        return number, title
+                # Headings that only resemble a later contents entry: "FIELD VISIT" for
+                # "Field Visit  Practical Geography", or OCR's "चल्ांतील" for "चलांतील".
+                heading_number = lesson_no(match.group(1)) if match else ""
+                heading_title = (match.group(2) if match else line).strip()
+                if heading_title.upper() == heading_title:
+                    heading_title = heading_title.title()
+                for number, title in self.upcoming_toc_lessons() if len(key) >= 4 else []:
+                    toc_key = norm_title(title)
+                    if toc_key.startswith(key) and (len(key) >= 8 or (len(key) >= 4 and number == heading_number)):
+                        # The contents line may carry extra columns; the heading is the real title.
+                        return number, heading_title
+                    if len(key) >= 6 and SequenceMatcher(None, toc_key, key).ratio() >= 0.85:
+                        return number, title
             return None
         # No table of contents: "N. Short Title" (or "N Short Title" as the first line) at the top of a
         # page, with N = the next lesson number.
@@ -302,6 +341,15 @@ class DocumentParser:
             if number == current + 1:
                 return str(number), match.group(2).strip()
         return None
+
+    def upcoming_toc_lessons(self) -> List[Tuple[str, str]]:
+        """Contents entries after the current lesson, in book order."""
+        numbers = list(self.toc)
+        if self.lesson_number in self.toc:
+            start = numbers.index(self.lesson_number) + 1
+        else:
+            start = 0 if not self.lesson_number else len(numbers)
+        return [(number, self.toc[number]) for number in numbers[start:]]
 
     def begin_lesson(self, number: str, title: str) -> None:
         self.close_group()
@@ -379,7 +427,20 @@ class DocumentParser:
             return
         head_text, head_marks = split_marks(group.head.joined())
         strict = self.source_type == "guide" and self.origin == "guide" and self.region is None
-        if group.subs:
+        if len(group.subs) >= 2 and classify(head_text, "") == "match_the_following":
+            # A "match the columns" exercise is one question: its rows are not questions of their own.
+            rows = [f"({index}) {split_marks(sub.joined())[0]}" for index, sub in enumerate(group.subs, 1)]
+            self.emit(
+                "\n".join([head_text.rstrip(" :.") + ":", *rows]),
+                group.head.page,
+                head_marks,
+                "",
+                strict=False,
+                starred=group.head.starred,
+            )
+            if self.region is not None:
+                self.add_section(head_text, 1, head_marks, [head_marks], sample=head_text)
+        elif group.subs:
             per_marks = []
             for sub in group.subs:
                 text, marks = split_marks(sub.joined())
@@ -413,8 +474,11 @@ class DocumentParser:
         )
 
     def in_sequence(self, number: int) -> bool:
-        """A top-level number continues the numbering (or restarts it at 1)."""
-        return number == 1 or number == self.last_top + 1 or (self.last_top == 0 and number <= 60)
+        """A top-level number continues the numbering, near enough: two-column pages can read
+        "1, 3, 5" before "2, 4, 6". "143." in a wrapped sentence is not in sequence."""
+        if self.last_top == 0:
+            return number <= 60
+        return 1 <= number <= self.last_top + 3 and number != self.last_top
 
     @staticmethod
     def label_style(kind: str, label: str) -> str:

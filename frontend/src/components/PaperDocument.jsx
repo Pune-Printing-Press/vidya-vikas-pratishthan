@@ -1,8 +1,8 @@
 import { DifficultyBadge } from "./ui.jsx";
 
 const TEXT = {
-  en: { time: "Time", hours: "hrs", minutes: "min", marks: "Total Marks", instructions: "General instructions", m: "marks" },
-  mr: { time: "वेळ", hours: "तास", minutes: "मिनिटे", marks: "एकूण गुण", instructions: "सूचना", m: "गुण" },
+  en: { time: "Time", hours: "hrs", minutes: "min", marks: "Total Marks", instructions: "General instructions", m: "marks", m1: "mark" },
+  mr: { time: "वेळ", hours: "तास", minutes: "मिनिटे", marks: "एकूण गुण", instructions: "सूचना", m: "गुण", m1: "गुण" },
 };
 
 function duration(minutes, t) {
@@ -70,7 +70,7 @@ export default function PaperDocument({ paper, content, language, showDifficulty
                       )}
                     </div>
                     <span className="shrink-0 text-sm text-slate-600">
-                      ({question.marks} {t.m})
+                      ({question.marks} {question.marks === 1 ? t.m1 : t.m})
                     </span>
                   </li>
                 );

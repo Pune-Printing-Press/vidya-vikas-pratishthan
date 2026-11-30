@@ -16,7 +16,8 @@ export default defineConfig(({ mode }) => {
       },
       proxy: {
         "/api": {
-          target: "http://localhost:8000",
+          // Local API server; override with API_PROXY_TARGET=http://127.0.0.1:8765 if 8000 is taken.
+          target: process.env.API_PROXY_TARGET || "http://localhost:8000",
           changeOrigin: true,
         },
       },

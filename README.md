@@ -93,7 +93,9 @@ npm ci
 npm run dev                       # app on http://localhost:5173
 ```
 
-Set `MONGODB_URI=mongodb://localhost:27017` in `.env` for a local MongoDB.
+Set `MONGODB_URI=mongodb://localhost:27017` in `.env` for a local MongoDB. The dev server
+forwards `/api` to `http://localhost:8000`; if the API runs on another port, start it with
+`API_PROXY_TARGET=http://127.0.0.1:<port> npm run dev`.
 Alternatively, `docker compose up --build` runs MongoDB, the API and the app at
 http://localhost:8080.
 
