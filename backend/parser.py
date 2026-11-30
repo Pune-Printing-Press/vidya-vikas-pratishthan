@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Tuple
 
 DEV_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
@@ -27,14 +28,23 @@ ROMAN = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii
 
 RE_PAGE_NUMBER = re.compile(rf"^(?:page\s*)?{NUM}$", re.I)
 RE_TOC_LINE = re.compile(
-    rf"^({NUM})\s*[.)]?\s+(\D.{{2,90}}?)\s*(?:\.{{2,}}|…+|-{{2,}}|\s)\s*({NUM})(?:\s*[-–]\s*{NUM})?$"
+    rf"^({NUM})\s*[.)]?\s+(\D.{{2,90}}?)\s*(?:\.{{2,}}|…+|-{{2,}}|\s)\s*({NUM})(?:\s*(?:[-–]|to|ते)\s*{NUM})?$"
 )
+# A contents line whose page numbers are unreadable (OCR): "2. वर्गसमीकरणे ...... ५ भम 30 54"
+RE_TOC_LOOSE = re.compile(rf"^({NUM})\s*[.)]?\s+([^\d.…][^.…]{{2,90}}?)\s*(?:\.{{4,}}|…{{2,}})")
 RE_LESSON_KEYWORD = re.compile(
     rf"^(?:lesson|chapter|unit|पाठ|प्रकरण|धडा|घटक)\s*(?:no\.?|क्र(?:मांक)?\.?)?\s*[:.\-–]?\s*({NUM})\s*[:.\-–)]?\s*(.*)$",
     re.I,
 )
 RE_TOP_NUM = re.compile(rf"^({NUM})\s*\.(?!\d)\s*(\S.*)$")  # "1. ..." (not "2.5 m")
-RE_Q_HEAD = re.compile(rf"^(?:q|que|प्र|प्रश्न)\s*\.?\s*({NUM})\s*[.):]?\s*(.*)$", re.I)  # "Q.1 ...", "प्र. १ ..."
+# Figure labels printed beside a numbered question: "P T 3. In adjoining figure ..."
+RE_FIGURE_LABELS = re.compile(rf"^(?:(?:[A-Z]|\d+(?:\.\d+)?°?)\s+){{1,8}}(?=({NUM})\.\s+\S)")
+RE_FIGURE_REF = re.compile(r"\s*\bFig\.\s*\d+(?:\.\d+)?\b")
+RE_TOP_TITLE = re.compile(rf"^({NUM})\s+(\w.*)$")  # "1 Similarity" (chapter opening page)
+# "Q.1 ...", "Q1 ...", "Que. 1", "प्र. १ ...", "प्रश्न १" (not a figure label such as "Q 3.5 M")
+RE_Q_HEAD = re.compile(
+    rf"^(?:q\s*\.\s*|q(?=[\d०-९])|que\.?\s*|प्र\s*\.\s*|प्रश्न\s*(?:क्र\.?)?\s*)({NUM})(?!\.?[\d०-९])\s*[.):]?\s*(.*)$", re.I
+)
 RE_SECTION_HEAD = re.compile(r"^(?:section|विभाग)\s*[-:]?\s*([A-Eअ-ई])\b\s*[:.\-–]?\s*(.*)$", re.I)
 
 def _label(body: str) -> re.Pattern:
@@ -57,6 +67,7 @@ RE_TOTAL_MARKS = re.compile(rf"(?:total\s*marks|max(?:imum)?\.?\s*marks|marks|�
 HEADING_MAX_LEN = 60
 RE_EXERCISE = re.compile(
     r"^(?:\W*)(?:exercises?|textbook\s+(?:exercises?|questions?)|questions?\s*(?:and|&)?\s*exercises?|"
+    r"practice\s*set|problem\s*set|सराव\s*संच|संकीर्ण\s*प्रश्नसंग्रह|"
     r"स्वाध्याय|पाठ्यपुस्तकातील\s+(?:प्रश्न|स्वाध्याय)|पाठ्यपुस्तकातील\s+कृती)\b",
     re.I,
 )
@@ -70,13 +81,24 @@ RE_MODEL_PAPER = re.compile(
     r"(?:question\s*)?(?:paper|प्रश्नपत्रिका|कृतिपत्रिका)",
     re.I,
 )
+# Lesson text that follows an exercise in a textbook ("Let's learn.", "Ex. (2)", "Activity : ...").
+RE_EXERCISE_END = re.compile(
+    r"^(?:let[’']?s\s+(?:learn|recall|study|think|discuss|remember)|let\s+us\s+(?:learn|recall|study)|"
+    r"ex\.\s*\(?\d|example\s*\(?\d|solution\s*:|activity\b|ict\s+tools|for\s+more\s+information|"
+    r"चला,?\s*\S+\s*करूया|चला,?\s*शिकूया|जरा\s+आठवूया|हे\s+लक्षात\s+ठेवूया|उदा\.?\s*\(?[0-9०-९]|उकल\s*:|कृती\s*:)",
+    re.I,
+)
+# The answer key at the back of a textbook: nothing after it is a question.
+RE_ANSWER_KEY = re.compile(r"^(?:answers?|answer\s+key|उत्तरसूची|उत्तरे)\s*[:.]?$", re.I)
+# Star marks on challenging questions (Balbharati's star prints as "ê" or "«" in the text layer).
+RE_STAR = re.compile(r"(?:^|(?<=\s))[ê«★☆✱]")
 RE_INSTRUCTIONS = re.compile(r"^(?:general\s+)?(?:instructions?|notes?|सूचना)\s*[:\-–]?\s*$", re.I)
 
 INSTRUCTION_WORDS = re.compile(
     r"(answer the following|answer in|answers? to the following|following questions|choose the|select the|"
     r"correct alternative|correct option|fill in|complete the|match the|give .{0,20}reasons?|distinguish|"
     r"write short notes?|write notes?|explain the following|define the following|state whether|true or false|"
-    r"name the following|solve the following|answer any|attempt any|do as directed|identify|rewrite|"
+    r"name the following|solve the following|\bfollowing\b|answer any|attempt any|do as directed|identify|rewrite|"
     r"खालील|पुढील|योग्य पर्याय|रिकाम्या|गाळलेल्या|जोड्या|कारणे|फरक|टीपा|टिपा|उत्तरे लिहा|चूक की बरोबर|"
     r"बरोबर की चूक|सोडवा|एका वाक्यात|एका शब्दात|पूर्ण करा|सांगा)",
     re.I,
@@ -174,6 +196,7 @@ class Item:
     text: List[str]
     page: int
     marks: int = 0
+    starred: bool = False
 
     def joined(self) -> str:
         return "\n".join(part for part in self.text if part)
@@ -219,6 +242,9 @@ class DocumentParser:
         self.region: Optional[Region] = None
         self.regions: List[Region] = []
         self.collect_instructions = False
+        self.done = False
+        self.pending_star = False
+        self.last_top = 0
         if source_type == "question_paper":
             self._open_region("Question paper")
 
@@ -227,7 +253,7 @@ class DocumentParser:
     def read_toc(self, pages: List[Tuple[int, str]]) -> set:
         toc_pages = set()
         for page, text in pages[:20]:
-            entries = [RE_TOC_LINE.match(clean(line)) for line in text.splitlines()]
+            entries = [RE_TOC_LINE.match(clean(line)) or RE_TOC_LOOSE.match(clean(line)) for line in text.splitlines()]
             entries = [m for m in entries if m]
             if len(entries) >= 4:
                 toc_pages.add(page)
@@ -252,13 +278,22 @@ class DocumentParser:
                 for number, title in self.toc.items():
                     if norm_title(title) == key:
                         return str(number), title
+                # OCR'd headings are not exact ("चल्ांतील" for "चलांतील"): accept a close match for the next lesson.
+                current = int(self.lesson_number) if self.lesson_number.isdigit() else 0
+                title = self.toc.get(current + 1)
+                if title and len(key) >= 6 and SequenceMatcher(None, norm_title(title), key).ratio() >= 0.85:
+                    return str(current + 1), title
             return None
-        # No table of contents: "N. Short Title" at the top of a page, with N = the next lesson number.
+        # No table of contents: "N. Short Title" (or "N Short Title" as the first line) at the top of a
+        # page, with N = the next lesson number.
+        if not match and position == 1:
+            match = RE_TOP_TITLE.match(line)
         if (
             match
             and self.region is None
             and position <= 2
             and not match.group(2).rstrip().endswith((".", ":", "।"))
+            and not re.search(r"[,;\d०-९]", match.group(2))
             and not is_question_like(match.group(2))
             and len(match.group(2).split()) <= 8
         ):
@@ -275,6 +310,7 @@ class DocumentParser:
         self.lesson_number, self.lesson_title, self.lesson_seen = number, title, True
         self.in_exercise = False
         self.lesson_exercise_count = 0
+        self.last_top = 0
         if self.source_type == "guide":
             self.origin = "guide"
 
@@ -299,8 +335,18 @@ class DocumentParser:
     def collecting(self) -> bool:
         return self.region is not None or self.lesson_seen
 
-    def emit(self, text: str, page: int, marks: int, instruction: str, strict: bool) -> None:
-        text = RE_INLINE_ANSWER.sub("", text).strip(" :-–")
+    def item(self, text: List[str], page: int) -> Item:
+        """A new question item; a star printed just above it marks it as challenging."""
+        starred, self.pending_star = self.pending_star, False
+        return Item(text, page, starred=starred)
+
+    def emit(self, text: str, page: int, marks: int, instruction: str, strict: bool, starred: bool = False) -> None:
+        text = RE_INLINE_ANSWER.sub("", text)
+        starred = starred or bool(RE_STAR.search(text))  # textbooks star-mark challenging questions
+        text = RE_FIGURE_REF.sub("", RE_STAR.sub(" ", text))
+        text = re.sub(r"[ \t]{2,}", " ", text).strip(" :-–")
+        # Figure labels left after the last sentence: "... find BQ. D C M" -> "... find BQ."
+        text = re.sub(r"([.?])(?:\s+(?:[A-Z]|\d+(?:\.\d+)?°?))+$", r"\1", text)
         if len(re.sub(r"\W", "", text)) < 3:
             return
         if strict and not is_question_like(text) and not instruction:
@@ -316,7 +362,7 @@ class DocumentParser:
             "question_type": question_type,
             "text": text,
             "marks": marks,
-            "difficulty": estimate_difficulty(question_type, text, marks),
+            "difficulty": "hard" if starred else estimate_difficulty(question_type, text, marks),
             "page": page,
         }
         if self.source_type == "textbook" and not self.in_exercise and self.region is None:
@@ -338,11 +384,11 @@ class DocumentParser:
             for sub in group.subs:
                 text, marks = split_marks(sub.joined())
                 per_marks.append(marks)
-                self.emit(text, sub.page, marks or self._share(head_marks, len(group.subs)), head_text, strict=False)
+                self.emit(text, sub.page, marks or self._share(head_marks, len(group.subs)), head_text, strict=strict and not head_text, starred=sub.starred or group.head.starred)
             if self.region is not None:
                 self.add_section(head_text, len(group.subs), head_marks, per_marks)
         else:
-            self.emit(head_text, group.head.page, head_marks, "", strict=strict)
+            self.emit(head_text, group.head.page, head_marks, "", strict=strict, starred=group.head.starred)
             if self.region is not None:
                 self.add_section("", 1, head_marks, [head_marks], sample=head_text)
 
@@ -365,6 +411,10 @@ class DocumentParser:
                 "marks_per_question": marks_each,
             }
         )
+
+    def in_sequence(self, number: int) -> bool:
+        """A top-level number continues the numbering (or restarts it at 1)."""
+        return number == 1 or number == self.last_top + 1 or (self.last_top == 0 and number <= 60)
 
     @staticmethod
     def label_style(kind: str, label: str) -> str:
@@ -393,23 +443,35 @@ class DocumentParser:
         if q_head or section_head:
             self.close_group()
             rest = (q_head or section_head).group(2)
-            self.group = Group(head=Item([rest], page), q_prefixed=True)
+            self.group = Group(head=self.item([rest], page), q_prefixed=True)
             return True
 
+        if top and not self.in_sequence(to_int(top.group(1))):
+            top = None  # e.g. "143. In the given number..." wrapped from the previous line
         if top and not (group and group.q_prefixed and not is_instruction(top.group(2))):
             rest = top.group(2)
             if group and group.answer_mode and not (is_question_like(rest) or is_instruction(rest)):
                 return True  # a numbered point inside an answer
             self.close_group()
-            self.group = Group(head=Item([rest], page), q_prefixed=False)
+            self.last_top = to_int(top.group(1))
+            self.group = Group(head=self.item([rest], page), q_prefixed=False)
             return True
 
-        sub = self.sub_item(line) if not top else ("num", top.group(1), top.group(2))
+        sub = self.sub_item(line)
         if group is None:
-            if not sub:
-                return False
-            self.group = Group(head=Item([sub[2]], page), q_prefixed=False)
-            return True
+            if sub:
+                # "(1) ...", "(2) ..." with no instruction above: each item is a question.
+                kind, label, rest = sub
+                self.group = Group(head=self.item([""], page), q_prefixed=False)
+                self.group.sub_style = self.label_style(kind, label)
+                self.group.last_label = label
+                self.group.subs.append(self.item([rest], page))
+                return True
+            if is_instruction(line) and len(line) <= 200:
+                # An unnumbered instruction ("Solve the following equations.") heading the items below it.
+                self.group = Group(head=self.item([line], page), q_prefixed=False)
+                return True
+            return False
 
         if sub:
             kind, label, rest = sub
@@ -428,7 +490,7 @@ class DocumentParser:
             if kind == "upper" and is_instruction(rest) and self.region is not None:
                 # "(A) Choose the correct alternative" inside a model paper: a new section.
                 self.close_group()
-                self.group = Group(head=Item([rest], page), q_prefixed=True)
+                self.group = Group(head=self.item([rest], page), q_prefixed=True)
                 return True
             if group.answer_mode and not (starts_sub and is_question_like(rest)):
                 return True
@@ -436,7 +498,7 @@ class DocumentParser:
                 group.sub_style = style
                 group.last_label = label
                 group.answer_mode = False
-                group.subs.append(Item([rest], page))
+                group.subs.append(self.item([rest], page))
                 return True
             target = group.subs[-1] if group.subs else group.head
             target.text.append(line)  # options or parts of the current question
@@ -474,14 +536,25 @@ class DocumentParser:
             return True
         if self.region is not None:
             return False
+        if self.source_type == "textbook" and RE_ANSWER_KEY.match(line) and self.lesson_seen:
+            self.close_group()
+            self.finish_lesson()
+            self.done = True
+            return True
+        if self.source_type == "textbook" and self.in_exercise and RE_EXERCISE_END.match(line):
+            self.close_group()
+            self.in_exercise = False
+            return False
         if RE_EXERCISE.match(line):
             self.close_group()
+            self.last_top = 0
             self.in_exercise = True
             if self.source_type == "guide":
                 self.origin = "textbook"
             return True
         if RE_ADDITIONAL.search(line) and self.source_type == "guide":
             self.close_group()
+            self.last_top = 0
             self.origin = "guide"
             return True
         return False
@@ -512,15 +585,42 @@ class DocumentParser:
             return True
         return False
 
+    @staticmethod
+    def split_inline_items(line: str) -> List[str]:
+        """'(1) x + y = 6 (2) x - y = 4' -> one line per item (numbers must run in order)."""
+        match = re.match(rf"^(\d?\s*\.?\s*)\(\s*({NUM})\s*\)", line)
+        if not match:
+            return [line]
+        parts, start, number = [], 0, to_int(match.group(2))
+        while True:
+            following = re.search(rf"\s\(\s*{number + 1}\s*\)\s", line[start + 1:])
+            if not following:
+                break
+            cut = start + 1 + following.start()
+            parts.append(line[start:cut].strip())
+            start, number = cut + 1, number + 1
+        parts.append(line[start:].strip())
+        return parts
+
     def parse(self, pages: List[Tuple[int, str]]) -> Dict[str, Any]:
         toc_pages = self.read_toc(pages)
         for page, text in pages:
-            if page in toc_pages:
+            if page in toc_pages or self.done:
                 continue
             position = 0
-            for raw in text.splitlines():
-                line = clean(raw)
+            lines = [part for raw in text.splitlines() for part in self.split_inline_items(clean(raw))]
+            for line in lines:
+                if self.done:
+                    break
                 if not line or RE_PAGE_NUMBER.match(line):
+                    continue
+                if self.language == "en":
+                    line = line.replace("ः", ":")  # Balbharati's English books print the ratio colon as a visarga
+                labels = RE_FIGURE_LABELS.match(line)
+                if labels and self.last_top and to_int(labels.group(1)) == self.last_top + 1:
+                    line = line[labels.end():]
+                if RE_STAR.fullmatch(line):
+                    self.pending_star = True  # the star belongs to the question below it
                     continue
                 position += 1
                 lesson = self.lesson_start(line, position) if self.source_type != "question_paper" else None

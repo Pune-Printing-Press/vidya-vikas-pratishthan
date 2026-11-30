@@ -7,7 +7,7 @@
  */
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { linesFromContent, needsOcr } from "./pageText.js";
+import { garbledDevanagari, linesFromContent, needsOcr } from "./pageText.js";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -16,7 +16,7 @@ const OCR_WIDTH_PX = 1800;
 export async function openPdf(file) {
   const data = new Uint8Array(await file.arrayBuffer());
   try {
-    return await pdfjs.getDocument({ data }).promise;
+    return await pdfjs.getDocument({ data, fontExtraProperties: true }).promise;
   } catch (error) {
     if (error?.name === "PasswordException") {
       throw new Error("This PDF needs a password to open. Remove the password and upload it again.");
@@ -65,17 +65,41 @@ export function createOcr(language, onStatus) {
   };
 }
 
-/** Text of one page; uses OCR when needed (or always, with `forceOcr`). */
+/** Real font names of the page's text (to translate symbol fonts such as θ, π, ∠). */
+export async function pageFontNames(page, content) {
+  const names = {};
+  try {
+    await page.getOperatorList(); // loads the page's fonts
+    for (const item of content.items) {
+      if (item.fontName && !(item.fontName in names)) {
+        names[item.fontName] = page.commonObjs.has(item.fontName) ? page.commonObjs.get(item.fontName).name || "" : "";
+      }
+    }
+  } catch {
+    // Font names are only a refinement; plain text still works without them.
+  }
+  return names;
+}
+
+/**
+ * Text of one page; uses OCR when needed (or always, with `forceOcr`).
+ * `garbled` is true when the page had Marathi text in an old non-Unicode font.
+ */
 export async function readPage(pdf, number, { language, forceOcr, ocr }) {
   const page = await pdf.getPage(number);
   try {
-    let text = forceOcr ? "" : linesFromContent(await page.getTextContent());
+    let text = "";
+    if (!forceOcr) {
+      const content = await page.getTextContent();
+      text = linesFromContent(content, await pageFontNames(page, content));
+    }
+    const garbled = language === "mr" && garbledDevanagari(text) > 0.02;
     let usedOcr = false;
     if (forceOcr || needsOcr(text, language)) {
       text = await ocr.read(page);
       usedOcr = true;
     }
-    return { page: number, text: text.slice(0, 60000), ocr: usedOcr };
+    return { page: number, text: text.slice(0, 60000), ocr: usedOcr, garbled };
   } finally {
     page.cleanup();
   }

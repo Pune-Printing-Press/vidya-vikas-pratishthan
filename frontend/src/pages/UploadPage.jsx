@@ -61,6 +61,11 @@ export default function UploadPage({ navigate }) {
           batch.push({ page: page.page, text: page.text });
           chars += page.text.length;
           if (page.ocr) ocrPages += 1;
+          if (page.garbled && !state.forceOcr) {
+            // A book in an old Marathi font: some of its pages pass the check, so read every page with OCR.
+            state.garbledPages = (state.garbledPages || 0) + 1;
+            if (state.garbledPages >= 3) state = { ...state, forceOcr: true };
+          }
         }
         setJob((job) => ({ ...job, status: `Saving pages ${batch[0].page}–${batch[batch.length - 1].page}…` }));
         await withRetry(() => api(`/sources/${state.source.source_id}/pages`, { method: "POST", body: { pages: batch } }));

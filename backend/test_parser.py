@@ -186,6 +186,68 @@ class GuideTests(unittest.TestCase):
         )
 
 
+BALBHARATI_MATHS = [
+    (1, """INDEX
+Chapters Pages
+1. Linear Equations in Two Variables.................... 1 to 29
+2. Quadratic Equations ....................................... 30 to 54
+3. Arithmetic Progression ................................... 55 to 80
+4. Financial Planning .......................................... 81 to 112
+· Answers ....................................................... 169 to 176"""),
+    (2, """1 Linear Equations in Two Variables
+Let’s study.
+Ex. (1) Solve the following simultaneous equations.
+(1) 5x - 3y = 8; 3x + y = 2
+Practice Set 1.1
+Solve the following simultaneous equations.
+(1) 3a + 5b = 26; a + 5b = 22 (2) x + 7y = 10; 3x - 2y = 7
+Let’s learn.
+Ex. (2) Solve : 3x + 2y = 29; 5x - y = 18
+Practice Set 1.2
+(1) Two numbers differ by 3. The sum of twice the smaller number and thrice
+the greater number is 19. Find the numbers.
+(2) The sum of father’s age and twice the age of his son is 70. Find their present ages."""),
+    (3, """Problem Set - 1
+1. Choose correct alternative for each of the following questions
+(1) To draw graph of 4x + 5y = 19, Find y when x = 1.
+(A) 4 (B) 3 (C) 2 (D) -3
+2. Solve the following word problems.
+(1) A two digit number and the number with digits interchanged add up to
+143. In the given number the digit in unit’s place is 3 more than the digit in the ten’s place.
+ê
+3. Find m if (m - 12)x² + 2(m - 12) x + 2 = 0 has real and equal roots."""),
+    (4, """Answers
+1. Linear Equations In Two Variables
+Practice Set 1.1
+2. (1) (2, 4) (2) (3, 1)"""),
+]
+
+
+class BalbharatiTests(unittest.TestCase):
+    def test_practice_and_problem_sets(self):
+        questions = parse_document(BALBHARATI_MATHS, "textbook", "en")["questions"]
+        texts = [q["text"] for q in questions]
+        self.assertEqual(
+            texts,
+            [
+                "Solve the following simultaneous equations: 3a + 5b = 26; a + 5b = 22",
+                "Solve the following simultaneous equations: x + 7y = 10; 3x - 2y = 7",
+                "Two numbers differ by 3. The sum of twice the smaller number and thrice the greater number is 19. "
+                "Find the numbers.",
+                "The sum of father’s age and twice the age of his son is 70. Find their present ages.",
+                "Choose correct alternative for each of the following questions: To draw graph of 4x + 5y = 19, "
+                "Find y when x = 1.\n(A) 4 (B) 3 (C) 2 (D) -3",
+                "Solve the following word problems: A two digit number and the number with digits interchanged add "
+                "up to 143. In the given number the digit in unit’s place is 3 more than the digit in the ten’s place.",
+                "Find m if (m - 12)x² + 2(m - 12) x + 2 = 0 has real and equal roots.",
+            ],
+        )
+        self.assertTrue(all(q["lesson_number"] == "1" for q in questions))
+        self.assertEqual(questions[0]["lesson_title"], "Linear Equations in Two Variables")
+        self.assertEqual([q["difficulty"] for q in questions][-2:], ["medium", "hard"])  # starred: hard
+        self.assertEqual(questions[-3]["difficulty"], "easy")
+
+
 class QuestionPaperTests(unittest.TestCase):
     def test_marathi_question_paper(self):
         result = parse_document(PAPER_MR, "question_paper", "mr")
