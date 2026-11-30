@@ -1,2 +1,5 @@
 # Python dependencies for the Vercel function (api/index.py).
--r backend/requirements.txt
+# Keep in sync with backend/requirements.txt (Vercel cannot read "-r" includes).
+fastapi==0.115.12
+pymongo==4.12.1
+python-dotenv==1.1.0
