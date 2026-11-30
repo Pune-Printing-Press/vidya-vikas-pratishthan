@@ -1,0 +1,91 @@
+import random
+import unittest
+
+from backend import bank
+
+
+def q(qid, difficulty="easy", text=None, **extra):
+    return {
+        "question_id": qid,
+        "text": text or f"Question {qid}",
+        "difficulty": difficulty,
+        "origin": "textbook",
+        "lesson_number": "1",
+        "lesson_title": "Lesson",
+        "seq": 0,
+        **extra,
+    }
+
+
+class BankTests(unittest.TestCase):
+    def test_text_key_ignores_numbering_case_and_devanagari_digits(self):
+        self.assertEqual(bank.text_key("1. What is Force?"), bank.text_key("what is force"))
+        self.assertEqual(bank.text_key("(a) Define work."), bank.text_key("Define work"))
+        self.assertEqual(bank.text_key("२ + ३ = ?"), bank.text_key("2 + 3 = ?"))
+
+    def test_group_by_lesson_orders_numerically_and_splits_origins(self):
+        questions = [
+            q("a", lesson_number="10", lesson_title="Ten", seq=1),
+            q("b", lesson_number="२", lesson_title="Two", seq=2, origin="guide"),
+            q("c", lesson_number="2", lesson_title="Two", seq=3),
+        ]
+        for item in questions:
+            item["lesson_key"] = bank.lesson_key(item["lesson_number"], item["lesson_title"])
+        lessons = bank.group_by_lesson(questions)
+        self.assertEqual([l["lesson_title"] for l in lessons], ["Two", "Ten"])
+        self.assertEqual([x["id"] for x in lessons[0]["textbook"]], ["c"])
+        self.assertEqual([x["id"] for x in lessons[0]["guide"]], ["b"])
+
+    def test_select_questions_honours_counts_and_reports_shortages(self):
+        pool = [q(f"e{i}", "easy") for i in range(5)] + [q(f"m{i}", "medium") for i in range(2)]
+        picked = bank.select_questions(pool, {"easy": 3, "medium": 2, "hard": 0}, random.Random(1))
+        self.assertEqual(bank.difficulty_counts(picked), {"easy": 3, "medium": 2, "hard": 0})
+        with self.assertRaisesRegex(ValueError, "Difficult: 1 requested, 0 available"):
+            bank.select_questions(pool, {"easy": 1, "medium": 0, "hard": 1})
+
+    def test_pattern_sections_match_type_then_marks_and_renumber(self):
+        pattern = {
+            "sections": [
+                {"title": "Q.1 (A) Choose the correct alternative.", "question_type": "mcq", "question_count": 2, "marks_per_question": 1},
+                {"title": "Q.2 Fill in the blanks", "question_type": "fill_in_the_blank", "question_count": 2, "marks_per_question": 1},
+                {"title": "Q.3 Answer the following", "question_type": "short_answer", "question_count": 2, "marks_per_question": 2},
+                {"title": "Q.4 Answer in detail", "question_type": "long_answer", "question_count": 1, "marks_per_question": 5},
+            ]
+        }
+        selected = [
+            q("m1", "easy", question_type="mcq"),
+            q("m2", "easy", question_type="mcq"),
+            q("m3", "easy", question_type="mcq"),  # no room left among MCQs: goes by marks
+            q("s1", "medium", question_type="short_answer"),
+            q("l1", "hard", question_type="long_answer"),
+        ]
+        sections = bank.pattern_sections(selected, pattern)
+        self.assertEqual(
+            [(s["title"], [x["id"] for x in s["questions"]]) for s in sections],
+            [
+                ("Q.1 Choose the correct alternative", ["m1", "m2"]),
+                ("Q.2 Fill in the blanks", ["m3"]),
+                ("Q.3 Answer the following", ["s1"]),
+                ("Q.4 Answer in detail", ["l1"]),
+            ],
+        )
+        self.assertEqual(bank.total_marks(sections), 1 + 1 + 1 + 2 + 5)
+        marathi = bank.pattern_sections(selected[:1], pattern, "mr")
+        self.assertEqual(marathi[0]["title"], "प्र.1 Choose the correct alternative")
+
+    def test_apply_translation_keeps_untranslated_text(self):
+        paper = {
+            "title": "Paper",
+            "general_instructions": ["All compulsory"],
+            "sections": [{"title": "A", "instructions": "Answer", "questions": [{"id": "1", "text": "One", "marks": 1}, {"id": "2", "text": "Two", "marks": 1}]}],
+        }
+        translated = {"title": "प्रश्नपत्रिका", "general_instructions": [], "sections": [{"title": "विभाग अ", "instructions": "", "questions": [{"id": "1", "text": "एक"}]}]}
+        result = bank.apply_translation(paper, translated)
+        self.assertEqual(result["title"], "प्रश्नपत्रिका")
+        self.assertEqual(result["general_instructions"], ["All compulsory"])
+        self.assertEqual([x["text"] for x in result["sections"][0]["questions"]], ["एक", "Two"])
+        self.assertEqual(result["sections"][0]["instructions"], "Answer")
+
+
+if __name__ == "__main__":
+    unittest.main()

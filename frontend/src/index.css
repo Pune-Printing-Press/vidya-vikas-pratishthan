@@ -7,7 +7,7 @@ body {
   min-width: 320px;
   font-family:
     "Poppins", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-    "Segoe UI", sans-serif;
+    "Segoe UI", "Nirmala UI", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -15,4 +15,27 @@ button,
 input,
 select {
   font: inherit;
+}
+
+/* "Download PDF" prints only the document (.print-area); choose "Save as PDF". */
+@page {
+  size: A4;
+  margin: 16mm 15mm;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .print-area,
+  .print-area * {
+    visibility: visible;
+  }
+
+  .print-area {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+  }
 }

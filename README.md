@@ -1,84 +1,117 @@
 # Vidya Vikas Pratishthan Question Bank
 
-A full-stack question-bank application with React, Tailwind CSS, FastAPI, and
-MongoDB. It extracts numbered exercise questions from authorized PDF sources.
+Builds lesson-wise question banks from SSC and CBSE textbooks and guides (English
+and Marathi), and creates question papers from them.
 
-## Question extraction
+React + Tailwind CSS (frontend), FastAPI (backend) and MongoDB (database). No AI
+service or API key is needed. Frontend and backend deploy together from this one
+folder on Vercel, configured by one `.env` file.
 
-- Upload a textbook or guide PDF, provide its lesson, and choose English, Hindi,
-  or Marathi OCR.
-- Searchable PDFs use their embedded text. Scanned pages are recognized with
-  Tesseract OCR, then numbered question blocks are detected.
-- Upload both sources using the same lesson name to view their questions
-  together. A guide upload alone cannot provide textbook questions that are not
-  present in that guide.
-- Generate a question paper by randomly selecting a requested number of
-  questions from a lesson bank, setting marks per question and duration, and
-  downloading a formatted PDF.
-- Original PDFs are retained in MongoDB GridFS. Upload history records the
-  lesson, source type, filename, upload date, and extracted-question count, with
-  a download link for each original.
-- OCR and question-boundary detection can make mistakes. Review each result
-  against its cited source page.
-- Upload only documents you own or are authorized to process and reproduce.
+## What it does
 
-This is an OCR and question-detection MVP, not a custom-trained subject model.
-It is limited to numbered question formats and PDFs of at most 20 MB and 100
-pages.
+1. **Upload PDFs.** Pick the board (SSC/CBSE), subject, language (English/Marathi)
+   and type:
+   - **Textbook**: the exercise questions after every lesson ("Exercise" / "स्वाध्याय").
+   - **Guide**: textbook questions and the guide's own questions ("Additional
+     questions" / "अतिरिक्त प्रश्न"), plus the layout of any model question paper.
+   - **Question paper**: a model or past paper, used as the paper pattern.
 
-## API endpoints
+   The browser reads the PDF's text with pdf.js. Scanned pages, and Marathi pages
+   in old non-Unicode fonts, are read with OCR (tesseract.js, which downloads its
+   English/Marathi data on first use). Only the text is sent to the server, so any
+   PDF size works. The server then finds lessons, questions, marks and model-paper
+   sections with rules, and estimates each question's difficulty.
+2. **Question bank.** View questions lesson by lesson, for one upload or a whole
+   subject, and download them as a PDF. Correct a question's difficulty, fix its
+   text, or delete it in place.
+3. **Create question paper.** Choose the board, then the subject, then how many
+   easy, medium and difficult questions you want. Questions are picked at random.
+   If a model question paper was uploaded for the subject, questions are placed in
+   its sections by question type and marks. Otherwise they are grouped by
+   difficulty.
+4. **Translate to Marathi.** English papers are translated with the translator
+   built into Google Chrome 138+ or Microsoft Edge on a computer. It runs on the
+   device and is free. The translation is saved and can be opened in any browser.
+   You can also create papers directly in Marathi from Marathi books.
 
-- `POST /api/documents` uploads a PDF, extracts questions, and records the
-  original in GridFS.
-- `GET /api/documents?limit=20&skip=0` lists upload history.
-- `GET /api/documents/{source_id}/file` downloads an original PDF.
-- `GET /api/questions?lesson=...` loads a lesson's question bank.
-- `POST /api/question-papers` returns a randomly assembled PDF.
+"Download PDF" opens the browser's print dialog: choose **Save as PDF**.
 
-When running locally, interactive API documentation is available at
-`http://localhost:8000/docs`.
+### Limits
 
-## Run the complete stack
+Questions are found with rules, so the result depends on the book's layout:
+- Lessons are found from the table of contents, "Lesson 3" / "पाठ ३" headings, or
+  a "3. Title" line at the top of a page.
+- Questions must be numbered or lettered (1., (a), अ., (i)...).
+- Two-column pages and tables may come out jumbled.
+- Difficulty comes from printed marks and the kind of question (MCQ or fill in the
+  blank: easy; explain or give reasons: medium; describe in detail or prove:
+  difficult).
 
-1. Copy `.env.example` to `.env` in the repository root.
-2. Start Docker Desktop, then run:
+Check each bank after uploading and correct it there. Upload only documents you
+are authorized to use.
 
-   ```sh
-   docker compose up --build
-   ```
+## Configuration: one `.env` file
 
-3. Open [http://localhost:8080](http://localhost:8080). The page checks the
-   FastAPI and MongoDB connection; the API is also available at
-   [http://localhost:8080/api/health](http://localhost:8080/api/health).
+All settings live in one `.env` file in the repository root. Copy
+`.env.example` to `.env`. The backend (`backend/main.py`) and the frontend
+(`frontend/vite.config.js`) both read it.
 
-Compose starts MongoDB with a persistent volume. Set `MONGODB_URI` in the root
-`.env` to your MongoDB connection string when using a hosted database. Keep
-credentials out of `.env.example`.
+| Variable | Required | Purpose |
+|---|---|---|
+| `MONGODB_URI` | yes | MongoDB connection string. On Vercel, use MongoDB Atlas. |
+| `MONGODB_DATABASE` | yes | Database name (default `vidya_vikas_pratishthan`). |
+| `VITE_API_BASE_URL` | no | Keep `/api`. |
+| `CORS_ORIGINS` | no | Local development only. |
+| `FRONTEND_PORT`, `MONGO_ROOT_*` | no | Docker Compose only. |
 
-The backend Docker image installs Tesseract and English, Hindi, and Marathi
-language data, plus a Unicode font for generated PDFs. For local backend
-development, install the same Tesseract packages and language data on the host
-before uploading scanned PDFs. Hindi and Marathi PDF output needs Nirmala UI on
-Windows or Noto Sans Devanagari on Linux.
+## Deploy to Vercel
 
-## Run services locally without Docker
+1. Push this folder to GitHub.
+2. Create a MongoDB Atlas cluster. In Network Access, allow `0.0.0.0/0`.
+3. In Vercel, import the repository and keep **Root Directory** as the
+   repository root. `vercel.json` sets the build and the `/api` routes.
+4. Under **Settings → Environment Variables**, click **Import .env** and choose
+   your `.env`. Set `MONGODB_URI` to the Atlas connection string there.
+5. Deploy, then open `/api/health`. It should report `"database": "connected"`.
 
-Create and activate a Python virtual environment, install
-`backend/requirements.txt`, and run the API from the repository root:
+## Run locally
+
+Requires Python 3.10+ and Node 20+.
 
 ```sh
-python -m pip install -r backend/requirements.txt
-uvicorn backend.main:app --reload
+python -m venv .venv
+.venv/Scripts/activate            # macOS/Linux: source .venv/bin/activate
+pip install -r backend/requirements-dev.txt
+uvicorn backend.main:app --reload # API on http://localhost:8000
 ```
 
-Set `MONGODB_URI=mongodb://localhost:27017` in the root `.env` when using a
-local MongoDB server. In another terminal:
+In a second terminal:
 
 ```sh
 cd frontend
 npm ci
-npm run dev
+npm run dev                       # app on http://localhost:5173
 ```
 
-Open the Vite URL shown in the terminal. Vite proxies `/api` requests to
-FastAPI at `http://localhost:8000`.
+Set `MONGODB_URI=mongodb://localhost:27017` in `.env` for a local MongoDB.
+Alternatively, `docker compose up --build` runs MongoDB, the API and the app at
+http://localhost:8080.
+
+Run the backend tests with `python -m pytest backend`.
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/health` | Database status |
+| GET | `/api/subjects?board=` | Subjects uploaded for a board |
+| POST | `/api/sources` | Start an upload |
+| POST | `/api/sources/{id}/pages` | Send extracted page text: `{"pages": [{"page": 1, "text": "..."}]}` |
+| POST | `/api/sources/{id}/complete` | Find lessons and questions in the page text (safe to repeat) |
+| GET / DELETE | `/api/sources`, `/api/sources/{id}` | List or delete uploads (deleting removes their questions) |
+| GET | `/api/sources/{id}/question-bank` | Lesson-wise bank of one upload |
+| GET | `/api/question-bank?board=&subject=&language=` | Lesson-wise bank of a subject, with difficulty counts |
+| POST | `/api/papers` | Create a paper: `board`, `subject`, `language`, `easy`, `medium`, `hard` |
+| GET / DELETE | `/api/papers`, `/api/papers/{id}` | List, open or delete papers |
+| PATCH / DELETE | `/api/questions/{id}` | Change a question's `text` or `difficulty`, or delete it |
+| PUT | `/api/papers/{id}/translations/mr` | Save the Marathi translation |

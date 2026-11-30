@@ -2,14 +2,10 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends fonts-noto-core tesseract-ocr tesseract-ocr-eng tesseract-ocr-hin tesseract-ocr-mar \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py question_bank.py __init__.py ./backend/
+COPY __init__.py bank.py main.py parser.py ./backend/
 
 EXPOSE 8000
 

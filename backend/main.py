@@ -1,425 +1,590 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
-import random
-import re
-from io import BytesIO
 from datetime import datetime, timezone
-from typing import Dict, List
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional
 from uuid import uuid4
-from xml.sax.saxutils import escape
 
-from gridfs import GridFSBucket
-from gridfs.errors import NoFile
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, conint, constr
-from pymongo import MongoClient
+from pydantic import BaseModel, Field
+from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.errors import PyMongoError
-from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import mm
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFError, TTFont
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
-
-from .question_bank import extract_pdf_questions
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-MAX_UPLOAD_BYTES = 20 * 1024 * 1024
-ALLOWED_LANGUAGES = {"eng", "hin", "mar"}
-ALLOWED_SOURCE_TYPES = {"textbook", "guide"}
+from . import bank  # noqa: E402
+from .parser import parse_document  # noqa: E402
 
+# The browser extracts page text (with OCR for scanned pages) and sends it in batches.
+MAX_PAGES_PER_BATCH = 50
+MAX_PAGE_CHARS = 60_000
+
+Board = Literal["SSC", "CBSE"]
+Language = Literal["en", "mr"]
+SourceType = Literal["textbook", "guide", "question_paper"]
+
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
+    if origin.strip()
+]
 mongodb_uri = os.getenv("MONGODB_URI")
 mongodb_database = os.getenv("MONGODB_DATABASE", "vidya_vikas_pratishthan")
-mongo_client = (
-    MongoClient(mongodb_uri, serverSelectionTimeoutMS=2000) if mongodb_uri else None
-)
+mongo_client = MongoClient(mongodb_uri, serverSelectionTimeoutMS=5000) if mongodb_uri else None
+_indexes_ready = False
 
 app = FastAPI(title="Vidya Vikas Pratishthan API")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
-    allow_methods=["GET", "POST"],
+    allow_origins=CORS_ORIGINS,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 
 
-class QuestionPaperRequest(BaseModel):
-    lesson: constr(strip_whitespace=True, min_length=1, max_length=120)
-    title: constr(strip_whitespace=True, min_length=1, max_length=100) = (
-        "Practice Question Paper"
-    )
-    question_count: conint(gt=0, le=100)
-    marks_per_question: conint(gt=0, le=100) = 1
-    duration_minutes: conint(gt=0, le=600) = 60
+# --------------------------------------------------------------------------- helpers
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(value: Optional[datetime]) -> Optional[str]:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
 
 
 def get_database():
+    global _indexes_ready
     if mongo_client is None:
-        raise HTTPException(status_code=503, detail="MONGODB_URI is not configured")
-    return mongo_client[mongodb_database]
-
-
-def get_questions_collection():
-    return get_database()["questions"]
-
-
-@app.get("/api/health")
-def health_check() -> Dict[str, str]:
-    if mongo_client is None:
-        raise HTTPException(status_code=503, detail="MONGODB_URI is not configured")
-
-    try:
-        mongo_client.admin.command("ping")
-    except PyMongoError as error:
-        raise HTTPException(status_code=503, detail="MongoDB is unavailable") from error
-
-    return {"status": "ok", "database": "connected", "database_name": mongodb_database}
-
-
-@app.post("/api/documents")
-async def upload_document(
-    file: UploadFile = File(...),
-    lesson: str = Form(...),
-    source_type: str = Form(...),
-    language: str = Form("eng"),
-) -> Dict[str, object]:
-    lesson = lesson.strip()
-    if not lesson or len(lesson) > 120:
-        raise HTTPException(status_code=400, detail="Lesson must be 1–120 characters.")
-    if source_type not in ALLOWED_SOURCE_TYPES:
-        raise HTTPException(status_code=400, detail="Source type must be textbook or guide.")
-    if language not in ALLOWED_LANGUAGES:
-        raise HTTPException(status_code=400, detail="Unsupported OCR language.")
-    if not file.filename or Path(file.filename).suffix.lower() != ".pdf":
-        raise HTTPException(status_code=400, detail="Upload a PDF file.")
-
-    content = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="PDF must be 20 MB or smaller.")
-    if not content.startswith(b"%PDF-"):
-        raise HTTPException(status_code=400, detail="The uploaded file is not a valid PDF.")
-
-    try:
-        extracted = extract_pdf_questions(content, language)
-    except RuntimeError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-
-    if not extracted:
-        raise HTTPException(
-            status_code=422,
-            detail="No numbered exercise questions were detected. Try a clearer scan or check the PDF.",
-        )
-
-    source_id = str(uuid4())
-    source_name = Path(file.filename).name
-    documents = [
-        {
-            "source_id": source_id,
-            "lesson": lesson,
-            "lesson_key": lesson.casefold(),
-            "source_type": source_type,
-            "source_name": source_name,
-            "page": question["page"],
-            "text": question["text"],
-        }
-        for question in extracted
-    ]
-
-    database = get_database()
-    pdf_bucket = GridFSBucket(database, bucket_name="source_pdfs")
-    source_documents = database["source_documents"]
-    question_records = database["questions"]
-    pdf_id = None
-    uploaded_at = datetime.now(timezone.utc)
-    try:
-        pdf_id = pdf_bucket.upload_from_stream(
-            source_name,
-            BytesIO(content),
-            metadata={
-                "source_id": source_id,
-                "lesson": lesson,
-                "source_type": source_type,
-            },
-        )
-        question_records.insert_many(documents)
-        source_documents.insert_one(
-            {
-                "source_id": source_id,
-                "source_name": source_name,
-                "lesson": lesson,
-                "lesson_key": lesson.casefold(),
-                "source_type": source_type,
-                "question_count": len(documents),
-                "uploaded_at": uploaded_at,
-                "pdf_id": pdf_id,
-            }
-        )
-    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="MONGODB_URI is not configured on the server.")
+    database = mongo_client[mongodb_database]
+    if not _indexes_ready:
         try:
-            question_records.delete_many({"source_id": source_id})
-            source_documents.delete_one({"source_id": source_id})
-            if pdf_id is not None:
-                pdf_bucket.delete(pdf_id)
-        except PyMongoError as cleanup_error:
-            raise HTTPException(
-                status_code=503,
-                detail="Upload storage failed and partial data cleanup was incomplete.",
-            ) from cleanup_error
-        raise HTTPException(
-            status_code=503,
-            detail="The PDF or its extracted questions could not be saved to MongoDB.",
-        ) from error
+            database["questions"].create_index([("board", ASCENDING), ("subject_key", ASCENDING), ("language", ASCENDING)])
+            database["questions"].create_index("source_id")
+            database["questions"].create_index("question_id")
+            database["source_pages"].create_index([("source_id", ASCENDING), ("page", ASCENDING)], unique=True)
+            database["sources"].create_index("source_id", unique=True)
+            database["patterns"].create_index([("board", ASCENDING), ("subject_key", ASCENDING)])
+            database["papers"].create_index("paper_id", unique=True)
+            _indexes_ready = True
+        except PyMongoError as error:
+            raise HTTPException(status_code=503, detail="MongoDB is unavailable.") from error
+    return database
 
+
+def public_source(source: Dict[str, Any]) -> Dict[str, Any]:
     return {
-        "source_id": source_id,
-        "lesson": lesson,
-        "source_type": source_type,
-        "source_name": source_name,
-        "question_count": len(documents),
-        "uploaded_at": uploaded_at.isoformat(),
+        "source_id": source["source_id"],
+        "board": source["board"],
+        "subject": source["subject"],
+        "language": source["language"],
+        "source_type": source["source_type"],
+        "file_name": source["file_name"],
+        "total_pages": source["total_pages"],
+        "pages_done": source.get("pages_done", 0),
+        "status": source["status"],
+        "question_count": source.get("question_count", 0),
+        "model_paper_count": source.get("model_paper_count", 0),
+        "created_at": iso(source.get("created_at")),
     }
 
 
-@app.get("/api/documents")
-def list_documents(
-    limit: int = Query(20, ge=1, le=100),
-    skip: int = Query(0, ge=0),
-) -> Dict[str, object]:
-    try:
-        collection = get_database()["source_documents"]
-        total = collection.count_documents({})
-        documents = list(
-            collection.find({}, {"_id": 0, "pdf_id": 0})
-            .sort("uploaded_at", -1)
-            .skip(skip)
-            .limit(limit)
-        )
-    except PyMongoError as error:
-        raise HTTPException(status_code=503, detail="Upload history could not be loaded.") from error
-
-    for document in documents:
-        uploaded_at = document["uploaded_at"]
-        if uploaded_at.tzinfo is None:
-            uploaded_at = uploaded_at.replace(tzinfo=timezone.utc)
-        document["uploaded_at"] = uploaded_at.isoformat()
-
-    return {"documents": documents, "total": total, "limit": limit, "skip": skip}
-
-
-@app.get("/api/documents/{source_id}/file")
-def download_source_pdf(source_id: str) -> StreamingResponse:
-    try:
-        database = get_database()
-        source = database["source_documents"].find_one({"source_id": source_id})
-        if source is None:
-            raise HTTPException(status_code=404, detail="Uploaded PDF was not found.")
-        stream = GridFSBucket(database, bucket_name="source_pdfs").open_download_stream(
-            source["pdf_id"]
-        )
-    except NoFile as error:
-        raise HTTPException(status_code=404, detail="Stored PDF file was not found.") from error
-    except PyMongoError as error:
-        raise HTTPException(status_code=503, detail="Stored PDF could not be loaded.") from error
-
-    def file_chunks():
-        try:
-            while True:
-                chunk = stream.read(1024 * 1024)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            stream.close()
-
-    filename = re.sub(r"[^A-Za-z0-9._-]+", "-", source["source_name"]).strip("-")
-    filename = filename or "source-document.pdf"
-    return StreamingResponse(
-        file_chunks(),
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+def public_paper(paper: Dict[str, Any]) -> Dict[str, Any]:
+    keys = (
+        "paper_id", "board", "subject", "language", "title", "duration_minutes", "total_marks",
+        "general_instructions", "sections", "counts", "pattern", "translations",
     )
+    result = {key: paper.get(key) for key in keys}
+    result["translations"] = result["translations"] or {}
+    result["created_at"] = iso(paper.get("created_at"))
+    return result
 
 
-@app.get("/api/questions")
-def list_questions(lesson: str) -> Dict[str, object]:
-    lesson = lesson.strip()
-    if not lesson or len(lesson) > 120:
-        raise HTTPException(status_code=400, detail="Lesson must be 1–120 characters.")
-
-    try:
-        questions: List[Dict[str, object]] = list(
-            get_questions_collection()
-            .find(
-                {"lesson_key": lesson.casefold()},
-                {"_id": 0},
-            )
-            .sort([("source_type", 1), ("source_name", 1), ("page", 1)])
-            .limit(2000)
-        )
-    except PyMongoError as error:
-        raise HTTPException(status_code=503, detail="Questions could not be loaded from MongoDB.") from error
-
-    return {"lesson": lesson, "questions": questions}
+def subject_filter(board: str, subject: str, language: Optional[str] = None) -> Dict[str, Any]:
+    query: Dict[str, Any] = {"board": board, "subject_key": bank.subject_key(subject)}
+    if language:
+        query["language"] = language
+    return query
 
 
-def get_pdf_font(content: str) -> str:
-    if not any(ord(character) > 255 for character in content):
-        return "Helvetica"
-
-    font_candidates = [
-        Path("C:/Windows/Fonts/Nirmala.ttc"),
-        Path("/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf"),
-    ]
-    for font_path in font_candidates:
-        if not font_path.is_file():
-            continue
-        font_name = "VvpQuestionPaperUnicode"
-        if font_name not in pdfmetrics.getRegisteredFontNames():
-            try:
-                if font_path.suffix.lower() == ".ttc":
-                    pdfmetrics.registerFont(
-                        TTFont(font_name, str(font_path), subfontIndex=0)
-                    )
-                else:
-                    pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
-            except (OSError, TTFError) as error:
-                raise HTTPException(
-                    status_code=503,
-                    detail="The installed Unicode font could not be loaded for PDF generation.",
-                ) from error
-        return font_name
-
-    raise HTTPException(
-        status_code=503,
-        detail=(
-            "A Devanagari font is required for Hindi or Marathi question papers. "
-            "Install Nirmala UI or Noto Sans Devanagari."
-        ),
-    )
-
-
-@app.post("/api/question-papers")
-def create_question_paper(request: QuestionPaperRequest) -> Response:
+def load_bank(board: str, subject: str, language: str) -> List[Dict[str, Any]]:
     try:
         questions = list(
-            get_questions_collection()
-            .find({"lesson_key": request.lesson.casefold()}, {"_id": 0})
-            .limit(2000)
+            get_database()["questions"].find(subject_filter(board, subject, language), {"_id": 0}).sort(
+                [("created_at", ASCENDING), ("seq", ASCENDING)]
+            )
         )
     except PyMongoError as error:
         raise HTTPException(status_code=503, detail="Questions could not be loaded from MongoDB.") from error
+    return bank.dedupe(questions)
 
+
+def find_pattern(board: str, subject: str, language: str) -> Optional[Dict[str, Any]]:
+    try:
+        patterns = list(
+            get_database()["patterns"].find(subject_filter(board, subject), {"_id": 0}).sort("created_at", DESCENDING)
+        )
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Model papers could not be loaded from MongoDB.") from error
+    patterns = [p for p in patterns if p.get("sections")]
+    same_language = [p for p in patterns if p.get("language") == language]
+    return (same_language or patterns or [None])[0]
+
+
+# --------------------------------------------------------------------------- health & catalogue
+
+
+@app.get("/api/health")
+def health_check() -> Dict[str, Any]:
+    if mongo_client is None:
+        raise HTTPException(status_code=503, detail="MONGODB_URI is not configured on the server.")
+    try:
+        mongo_client.admin.command("ping")
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="MongoDB is unavailable.") from error
+    return {"status": "ok", "database": "connected"}
+
+
+@app.get("/api/subjects")
+def list_subjects(board: Board) -> Dict[str, Any]:
+    try:
+        sources = get_database()["sources"].find({"board": board}, {"_id": 0, "subject": 1, "subject_key": 1})
+        subjects: Dict[str, str] = {}
+        for source in sources:
+            subjects.setdefault(source["subject_key"], source["subject"])
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Subjects could not be loaded.") from error
+    return {"board": board, "subjects": sorted(subjects.values(), key=str.casefold)}
+
+
+# --------------------------------------------------------------------------- sources (uploads)
+
+
+class SourceCreate(BaseModel):
+    board: Board
+    subject: str = Field(min_length=1, max_length=80)
+    language: Language
+    source_type: SourceType
+    file_name: str = Field(min_length=1, max_length=200)
+    total_pages: int = Field(gt=0, le=2000)
+
+
+@app.post("/api/sources")
+def create_source(request: SourceCreate) -> Dict[str, Any]:
+    subject = bank.clean_subject(request.subject)
+    if not subject:
+        raise HTTPException(status_code=400, detail="Enter a subject.")
+    source = {
+        "source_id": str(uuid4()),
+        "board": request.board,
+        "subject": subject,
+        "subject_key": bank.subject_key(subject),
+        "language": request.language,
+        "source_type": request.source_type,
+        "file_name": Path(request.file_name).name,
+        "total_pages": request.total_pages,
+        "pages_done": 0,
+        "status": "processing",
+        "question_count": 0,
+        "model_paper_count": 0,
+        "created_at": now(),
+    }
+    try:
+        get_database()["sources"].insert_one(dict(source))
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The upload could not be saved to MongoDB.") from error
+    return public_source(source)
+
+
+def get_source(source_id: str) -> Dict[str, Any]:
+    try:
+        source = get_database()["sources"].find_one({"source_id": source_id}, {"_id": 0})
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The upload could not be loaded.") from error
+    if source is None:
+        raise HTTPException(status_code=404, detail="Upload not found.")
+    return source
+
+
+class PageText(BaseModel):
+    page: int = Field(gt=0, le=2000)
+    text: str = Field(max_length=MAX_PAGE_CHARS)
+
+
+class PageBatch(BaseModel):
+    pages: List[PageText] = Field(min_length=1, max_length=MAX_PAGES_PER_BATCH)
+
+
+@app.post("/api/sources/{source_id}/pages")
+def save_pages(source_id: str, batch: PageBatch) -> Dict[str, Any]:
+    """Store extracted page text. Sending a page again replaces it, so retries are safe."""
+    source = get_source(source_id)
+    if any(item.page > source["total_pages"] for item in batch.pages):
+        raise HTTPException(status_code=400, detail="Page number is beyond the end of the PDF.")
+    try:
+        database = get_database()
+        for item in batch.pages:
+            database["source_pages"].update_one(
+                {"source_id": source_id, "page": item.page},
+                {"$set": {"text": item.text}},
+                upsert=True,
+            )
+        pages_done = database["source_pages"].count_documents({"source_id": source_id})
+        database["sources"].update_one({"source_id": source_id}, {"$set": {"pages_done": pages_done}})
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Page text could not be saved to MongoDB.") from error
+    return {"pages_done": pages_done}
+
+
+def build_question_records(source: Dict[str, Any], parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
+    created_at = now()
+    records = []
+    for index, item in enumerate(parsed["questions"]):
+        number = bank.lesson_number(item["lesson_number"])
+        records.append(
+            {
+                "question_id": str(uuid4()),
+                "source_id": source["source_id"],
+                "board": source["board"],
+                "subject": source["subject"],
+                "subject_key": source["subject_key"],
+                "language": source["language"],
+                "source_type": source["source_type"],
+                "origin": item["origin"],
+                "lesson_number": number,
+                "lesson_title": item["lesson_title"],
+                "lesson_key": bank.lesson_key(number, item["lesson_title"]),
+                "question_type": item["question_type"],
+                "difficulty": item["difficulty"],
+                "marks": item["marks"],
+                "text": item["text"],
+                "text_key": bank.text_key(item["text"]),
+                "page": item["page"],
+                "seq": item["page"] * 1000 + index,
+                "created_at": created_at,
+            }
+        )
+    return records
+
+
+@app.post("/api/sources/{source_id}/complete")
+def complete_source(source_id: str) -> Dict[str, Any]:
+    """Find lessons, questions and model papers in the stored page text (safe to call again)."""
+    source = get_source(source_id)
+    database = get_database()
+    try:
+        pages = [
+            (page["page"], page["text"])
+            for page in database["source_pages"].find({"source_id": source_id}, {"_id": 0, "page": 1, "text": 1})
+        ]
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Page text could not be loaded.") from error
+    if not pages:
+        raise HTTPException(status_code=400, detail="No page text was received for this upload.")
+
+    parsed = parse_document(pages, source["source_type"], source["language"])
+    questions = build_question_records(source, parsed)
+    patterns = [
+        {
+            "pattern_id": str(uuid4()),
+            "source_id": source_id,
+            "source_name": source["file_name"],
+            "board": source["board"],
+            "subject": source["subject"],
+            "subject_key": source["subject_key"],
+            "language": source["language"],
+            "created_at": now(),
+            **paper,
+        }
+        for paper in parsed["model_papers"]
+    ]
+    try:
+        database["questions"].delete_many({"source_id": source_id})
+        database["patterns"].delete_many({"source_id": source_id})
+        if questions:
+            database["questions"].insert_many(questions)
+        if patterns:
+            database["patterns"].insert_many(patterns)
+        status = "ready" if len(pages) >= source["total_pages"] else "processing"
+        database["sources"].update_one(
+            {"source_id": source_id},
+            {
+                "$set": {
+                    "status": status,
+                    "pages_done": len(pages),
+                    "question_count": len(questions),
+                    "model_paper_count": len(patterns),
+                }
+            },
+        )
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Extracted questions could not be saved to MongoDB.") from error
+    return public_source(get_source(source_id))
+
+
+@app.get("/api/sources")
+def list_sources(board: Optional[Board] = None, subject: Optional[str] = None) -> Dict[str, Any]:
+    query: Dict[str, Any] = {}
+    if board:
+        query["board"] = board
+    if subject:
+        query["subject_key"] = bank.subject_key(subject)
+    try:
+        sources = list(get_database()["sources"].find(query, {"_id": 0}).sort("created_at", DESCENDING).limit(200))
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Uploads could not be loaded.") from error
+    return {"sources": [public_source(source) for source in sources]}
+
+
+@app.delete("/api/sources/{source_id}")
+def delete_source(source_id: str) -> Dict[str, Any]:
+    get_source(source_id)
+    try:
+        database = get_database()
+        removed = database["questions"].delete_many({"source_id": source_id}).deleted_count
+        database["patterns"].delete_many({"source_id": source_id})
+        database["source_pages"].delete_many({"source_id": source_id})
+        database["sources"].delete_one({"source_id": source_id})
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The upload could not be deleted.") from error
+    return {"deleted": True, "questions_removed": removed}
+
+
+@app.get("/api/sources/{source_id}/question-bank")
+def source_question_bank(source_id: str) -> Dict[str, Any]:
+    source = get_source(source_id)
+    try:
+        questions = list(get_database()["questions"].find({"source_id": source_id}, {"_id": 0}))
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Questions could not be loaded.") from error
+    return {"source": public_source(source), "lessons": bank.group_by_lesson(questions)}
+
+
+# --------------------------------------------------------------------------- subject question bank
+
+
+@app.get("/api/question-bank")
+def subject_question_bank(board: Board, subject: str, language: Language) -> Dict[str, Any]:
+    questions = load_bank(board, subject, language)
+    pattern = find_pattern(board, subject, language)
+    return {
+        "board": board,
+        "subject": subject,
+        "language": language,
+        "counts": bank.difficulty_counts(questions),
+        "total": len(questions),
+        "model_paper": {"title": pattern["title"], "source_name": pattern["source_name"]} if pattern else None,
+        "lessons": bank.group_by_lesson(questions),
+    }
+
+
+class QuestionUpdate(BaseModel):
+    text: Optional[str] = Field(None, min_length=1, max_length=5000)
+    difficulty: Optional[Literal["easy", "medium", "hard"]] = None
+
+
+@app.patch("/api/questions/{question_id}")
+def update_question(question_id: str, request: QuestionUpdate) -> Dict[str, Any]:
+    changes: Dict[str, Any] = {}
+    if request.text is not None:
+        text = request.text.strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="Question text cannot be empty.")
+        changes.update(text=text, text_key=bank.text_key(text))
+    if request.difficulty is not None:
+        changes["difficulty"] = request.difficulty
+    if not changes:
+        raise HTTPException(status_code=400, detail="Nothing to change.")
+    try:
+        collection = get_database()["questions"]
+        result = collection.update_one({"question_id": question_id}, {"$set": changes})
+        question = collection.find_one({"question_id": question_id}, {"_id": 0})
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The question could not be updated.") from error
+    if result.matched_count == 0 or question is None:
+        raise HTTPException(status_code=404, detail="Question not found.")
+    return bank.public_question(question)
+
+
+@app.delete("/api/questions/{question_id}")
+def delete_question(question_id: str) -> Dict[str, Any]:
+    try:
+        database = get_database()
+        question = database["questions"].find_one({"question_id": question_id}, {"_id": 0, "source_id": 1})
+        if question is None:
+            raise HTTPException(status_code=404, detail="Question not found.")
+        database["questions"].delete_one({"question_id": question_id})
+        database["sources"].update_one({"source_id": question["source_id"]}, {"$inc": {"question_count": -1}})
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The question could not be deleted.") from error
+    return {"deleted": True}
+
+
+# --------------------------------------------------------------------------- question papers
+
+
+class PaperCreate(BaseModel):
+    board: Board
+    subject: str = Field(min_length=1, max_length=80)
+    language: Language = "en"
+    easy: int = Field(0, ge=0, le=100)
+    medium: int = Field(0, ge=0, le=100)
+    hard: int = Field(0, ge=0, le=100)
+    title: str = Field("", max_length=120)
+    duration_minutes: int = Field(0, ge=0, le=600)
+
+
+@app.post("/api/papers")
+def create_paper(request: PaperCreate) -> Dict[str, Any]:
+    wanted = {"easy": request.easy, "medium": request.medium, "hard": request.hard}
+    if sum(wanted.values()) == 0:
+        raise HTTPException(status_code=400, detail="Enter how many easy, medium and difficult questions you want.")
+    if sum(wanted.values()) > 150:
+        raise HTTPException(status_code=400, detail="A paper can have at most 150 questions.")
+
+    questions = load_bank(request.board, request.subject, request.language)
     if not questions:
         raise HTTPException(
             status_code=404,
-            detail=f"No questions are saved for lesson '{request.lesson}'.",
+            detail=f"No {request.board} {request.subject} questions are saved in this language yet. Upload a textbook or guide first.",
         )
-    if len(questions) < request.question_count:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"This lesson has {len(questions)} questions; "
-                f"you requested {request.question_count}."
-            ),
+    try:
+        selected = bank.select_questions(questions, wanted)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    subject = questions[0]["subject"]
+    marathi = request.language == "mr"
+    title = request.title.strip() or f"{request.board} {subject} {'प्रश्नपत्रिका' if marathi else 'Question Paper'}"
+    pattern = find_pattern(request.board, subject, request.language)
+    if pattern:
+        sections = bank.pattern_sections(selected, pattern, request.language)
+        general_instructions = pattern.get("general_instructions") or []
+        duration = request.duration_minutes or pattern.get("duration_minutes") or 0
+        note = None
+    else:
+        sections = bank.simple_sections(selected, request.language)
+        general_instructions = []
+        duration = request.duration_minutes
+        note = "No model question paper is saved for this subject, so questions are grouped by difficulty."
+    general_instructions = general_instructions or (
+        ["सर्व प्रश्न सोडवणे आवश्यक आहे.", "उजवीकडील अंक पूर्ण गुण दर्शवितात."]
+        if marathi
+        else ["All questions are compulsory.", "Figures to the right indicate full marks."]
+    )
+
+    paper = {
+        "paper_id": str(uuid4()),
+        "board": request.board,
+        "subject": subject,
+        "subject_key": bank.subject_key(subject),
+        "language": request.language,
+        "title": title,
+        "duration_minutes": duration or 180,
+        "total_marks": bank.total_marks(sections),
+        "general_instructions": general_instructions,
+        "sections": sections,
+        "counts": wanted,
+        "pattern": {"title": pattern["title"], "source_name": pattern["source_name"]} if pattern else None,
+        "translations": {},
+        "created_at": now(),
+    }
+    try:
+        get_database()["papers"].insert_one(dict(paper))
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The question paper could not be saved.") from error
+    return {**public_paper(paper), "note": note}
+
+
+def get_paper(paper_id: str) -> Dict[str, Any]:
+    try:
+        paper = get_database()["papers"].find_one({"paper_id": paper_id}, {"_id": 0})
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The question paper could not be loaded.") from error
+    if paper is None:
+        raise HTTPException(status_code=404, detail="Question paper not found.")
+    return paper
+
+
+@app.get("/api/papers")
+def list_papers(board: Optional[Board] = None, subject: Optional[str] = None) -> Dict[str, Any]:
+    query: Dict[str, Any] = {}
+    if board:
+        query["board"] = board
+    if subject:
+        query["subject_key"] = bank.subject_key(subject)
+    try:
+        papers = list(
+            get_database()["papers"]
+            .find(query, {"_id": 0, "paper_id": 1, "board": 1, "subject": 1, "language": 1, "title": 1,
+                          "total_marks": 1, "counts": 1, "created_at": 1, "translations": 1})
+            .sort("created_at", DESCENDING)
+            .limit(100)
         )
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Question papers could not be loaded.") from error
+    return {
+        "papers": [
+            {
+                **{k: paper.get(k) for k in ("paper_id", "board", "subject", "language", "title", "total_marks", "counts")},
+                "has_marathi": paper.get("language") == "mr" or "mr" in (paper.get("translations") or {}),
+                "created_at": iso(paper.get("created_at")),
+            }
+            for paper in papers
+        ]
+    }
 
-    selected_questions = random.SystemRandom().sample(
-        questions,
-        request.question_count,
-    )
-    total_marks = request.question_count * request.marks_per_question
-    paper_content = (
-        request.title
-        + request.lesson
-        + "".join(str(question["text"]) for question in selected_questions)
-    )
-    font_name = get_pdf_font(paper_content)
-    styles = getSampleStyleSheet()
-    title_style = ParagraphStyle(
-        "PaperTitle",
-        parent=styles["Title"],
-        fontName=font_name,
-        textColor=colors.HexColor("#23408E"),
-        alignment=TA_CENTER,
-        fontSize=18,
-        leading=24,
-        spaceAfter=8,
-    )
-    meta_style = ParagraphStyle(
-        "PaperMeta",
-        parent=styles["Normal"],
-        fontName=font_name,
-        alignment=TA_CENTER,
-        fontSize=10,
-        leading=16,
-        textColor=colors.HexColor("#475569"),
-        spaceAfter=18,
-    )
-    question_style = ParagraphStyle(
-        "PaperQuestion",
-        parent=styles["Normal"],
-        fontName=font_name,
-        fontSize=11,
-        leading=17,
-        spaceAfter=6,
-    )
 
-    story = [
-        Paragraph(escape(request.title), title_style),
-        Paragraph(
-            f"Lesson: {escape(request.lesson)}"
-            f" &nbsp;&nbsp; | &nbsp;&nbsp; Duration: {request.duration_minutes} minutes"
-            f" &nbsp;&nbsp; | &nbsp;&nbsp; Maximum marks: {total_marks}",
-            meta_style,
-        ),
-        Paragraph(
-            "<b>Instructions:</b> Answer all questions.",
-            ParagraphStyle(
-                "PaperInstructions",
-                parent=styles["Normal"],
-                fontName=font_name,
-            ),
-        ),
-        Spacer(1, 8 * mm),
-    ]
-    for index, question in enumerate(selected_questions, start=1):
-        question_text = escape(str(question["text"])).replace("\n", "<br/>")
-        story.append(
-            Paragraph(
-                f"<b>{index}.</b> {question_text}"
-                f"<br/><font color='#64748B'>[{request.marks_per_question} marks]</font>",
-                question_style,
-            )
-        )
-        story.append(Spacer(1, 5 * mm))
+@app.get("/api/papers/{paper_id}")
+def read_paper(paper_id: str) -> Dict[str, Any]:
+    return public_paper(get_paper(paper_id))
 
-    output = BytesIO()
-    document = SimpleDocTemplate(
-        output,
-        pagesize=A4,
-        rightMargin=22 * mm,
-        leftMargin=22 * mm,
-        topMargin=20 * mm,
-        bottomMargin=20 * mm,
-        title=request.title,
-        author="Vidya Vikas Pratishthan",
-    )
-    document.build(story)
-    filename = re.sub(r"[^A-Za-z0-9_-]+", "-", request.title).strip("-")[:80]
-    filename = filename or "question-paper"
 
-    return Response(
-        content=output.getvalue(),
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'},
-    )
+class TranslatedQuestion(BaseModel):
+    id: str
+    text: str = Field(max_length=5000)
+
+
+class TranslatedSection(BaseModel):
+    title: str = Field(max_length=300)
+    instructions: str = Field("", max_length=1000)
+    questions: List[TranslatedQuestion]
+
+
+class Translation(BaseModel):
+    title: str = Field(max_length=300)
+    general_instructions: List[str] = []
+    sections: List[TranslatedSection]
+
+
+@app.put("/api/papers/{paper_id}/translations/mr")
+def save_marathi_translation(paper_id: str, translation: Translation) -> Dict[str, Any]:
+    """Store the Marathi version of a paper (translated in the browser)."""
+    paper = get_paper(paper_id)
+    if paper["language"] == "mr":
+        raise HTTPException(status_code=400, detail="This question paper is already in Marathi.")
+    marathi = bank.apply_translation(paper, translation.model_dump())
+    try:
+        get_database()["papers"].update_one({"paper_id": paper_id}, {"$set": {"translations.mr": marathi}})
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The translation could not be saved.") from error
+    paper.setdefault("translations", {})["mr"] = marathi
+    return public_paper(paper)
+
+
+@app.delete("/api/papers/{paper_id}")
+def delete_paper(paper_id: str) -> Dict[str, Any]:
+    get_paper(paper_id)
+    try:
+        get_database()["papers"].delete_one({"paper_id": paper_id})
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The question paper could not be deleted.") from error
+    return {"deleted": True}
