@@ -2,7 +2,7 @@ import { useState } from "react";
 import PaperDocument from "../components/PaperDocument.jsx";
 import { Alert, Button, Card, EmptyState, Field, Segmented, inputClass } from "../components/ui.jsx";
 import { api, withQuery } from "../lib/api.js";
-import { BOARDS, DIFFICULTIES, LANGUAGES } from "../lib/constants.js";
+import { BOARDS, DIFFICULTIES, LANGUAGES, label } from "../lib/constants.js";
 import { useLoad, useSubjects } from "../lib/hooks.js";
 import { printDocument } from "../lib/print.js";
 import { TRANSLATOR_HELP, createMarathiTranslator, translatePaper, translatorSupported } from "../lib/translate.js";
@@ -19,62 +19,83 @@ function Step({ number, title, children, disabled }) {
   );
 }
 
-/**
- * Splits `total` questions by percentages, rounding so the parts add up to the total
- * (largest remainder first). Returns {easy, medium, hard}.
- */
-function countsFromPercent(total, percent) {
-  const exact = DIFFICULTIES.map((d) => ({ id: d.id, value: (total * (Number(percent[d.id]) || 0)) / 100 }));
-  const counts = Object.fromEntries(exact.map((part) => [part.id, Math.floor(part.value)]));
-  let left = total - Object.values(counts).reduce((sum, n) => sum + n, 0);
-  for (const part of [...exact].sort((a, b) => (b.value % 1) - (a.value % 1))) {
-    if (left <= 0) break;
-    if (part.value > 0) {
-      counts[part.id] += 1;
-      left -= 1;
-    }
-  }
-  return counts;
+// Medium of the school: Semi-English schools teach Maths and Science from the English books and the
+// other subjects from the Marathi books.
+const MEDIUMS = [
+  { id: "en", label: "English" },
+  { id: "mr", label: "Marathi" },
+  { id: "semi", label: "Semi-English" },
+];
+const DEFAULT_MARKS = { easy: 1, medium: 2, hard: 4 };
+
+function bankLanguage(medium, subject) {
+  if (medium !== "semi") return medium;
+  return /math|science|ganit|गणित|विज्ञान/i.test(subject) ? "en" : "mr";
+}
+
+function lessonQuestions(lesson) {
+  return [...lesson.textbook, ...lesson.guide, ...(lesson.pyq || [])].filter((q) => !q.needs_figure);
+}
+
+function hours(minutes) {
+  return `${minutes / 60} hour${minutes === 60 ? "" : "s"}`;
 }
 
 function CreatePaper({ navigate }) {
   const [board, setBoard] = useState("");
   const [subject, setSubject] = useState("");
-  const [language, setLanguage] = useState("en");
-  const [totalQuestions, setTotalQuestions] = useState("20");
+  const [medium, setMedium] = useState("en");
+  const [paperType, setPaperType] = useState("");
+  const [chosenLessons, setChosenLessons] = useState([]);
   const [percent, setPercent] = useState({ easy: "30", medium: "50", hard: "20" });
   const [title, setTitle] = useState("");
-  const [duration, setDuration] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const subjects = useSubjects(board || "SSC");
+  const language = bankLanguage(medium, subject);
   const stats = useLoad(
     () => (board && subject ? api(withQuery("/question-bank", { board, subject, language })) : Promise.resolve(null)),
     [board, subject, language],
   );
-  const available = stats.data?.counts;
+  const types = useLoad(() => (subject ? api(withQuery("/paper-types", { subject })) : Promise.resolve(null)), [subject]);
+  const spec = types.data?.paper_types.find((item) => item.id === paperType);
+  const lessons = (stats.data?.lessons || []).filter((lesson) => lesson.lesson_number && lessonQuestions(lesson).length);
+  const fullPortion = Boolean(spec?.full_portion);
+  const pool = lessons
+    .filter((lesson) => fullPortion || chosenLessons.includes(lesson.lesson_number))
+    .flatMap(lessonQuestions);
+  const availableMarks = pool.reduce((sum, q) => sum + (q.marks || DEFAULT_MARKS[q.difficulty] || 2), 0);
   const percentTotal = DIFFICULTIES.reduce((sum, d) => sum + (Number(percent[d.id]) || 0), 0);
-  const total = Math.max(0, Math.floor(Number(totalQuestions) || 0));
-  const counts = countsFromPercent(total, percent);
-  const short = available ? DIFFICULTIES.filter((d) => counts[d.id] > available[d.id]) : [];
-  const ready = total > 0 && percentTotal === 100 && !short.length;
+  const lessonsReady = fullPortion || chosenLessons.length > 0;
+  const enough = !spec || availableMarks >= spec.marks;
+  const ready = board && subject && spec && lessonsReady && percentTotal === 100 && enough;
 
   function chooseBoard(id) {
     setBoard(id);
     setSubject("");
+    setChosenLessons([]);
+  }
+
+  function chooseSubject(value) {
+    setSubject(value);
+    setChosenLessons([]);
+  }
+
+  function chooseMedium(value) {
+    setMedium(value);
+    setChosenLessons([]);
+  }
+
+  function toggleLesson(number) {
+    setChosenLessons((current) => (current.includes(number) ? current.filter((n) => n !== number) : [...current, number]));
   }
 
   async function handleSubmit(event) {
     event.preventDefault();
     setError("");
-    if (!total) return setError("Enter the total number of questions.");
+    if (!spec) return setError("Choose the paper type.");
+    if (!lessonsReady) return setError("Choose the lessons this paper covers.");
     if (percentTotal !== 100) return setError(`The percentages add up to ${percentTotal}%. Make them add up to 100%.`);
-    if (short.length) {
-      return setError(
-        short.map((d) => `${d.label}: ${counts[d.id]} needed, ${available[d.id]} available`).join(". ") +
-          ". Lower the total or change the percentages.",
-      );
-    }
     setBusy(true);
     try {
       const paper = await api("/papers", {
@@ -83,11 +104,13 @@ function CreatePaper({ navigate }) {
           board,
           subject,
           language,
-          easy: counts.easy,
-          medium: counts.medium,
-          hard: counts.hard,
+          paper_type: paperType,
+          lessons: fullPortion ? [] : chosenLessons,
+          easy: Number(percent.easy) || 0,
+          medium: Number(percent.medium) || 0,
+          hard: Number(percent.hard) || 0,
           title,
-          duration_minutes: Number(duration) || 0,
+          medium_label: label(MEDIUMS, medium),
         },
       });
       navigate(`paper/${paper.paper_id}`, { note: paper.note });
@@ -123,86 +146,145 @@ function CreatePaper({ navigate }) {
           {board && !subjects.length ? (
             <EmptyState title={`No ${board} subjects yet`}>Upload a textbook or guide for this board first.</EmptyState>
           ) : (
-            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
-              <Field label="Subject">
-                <select className={inputClass} onChange={(e) => setSubject(e.target.value)} required value={subject}>
-                  <option value="">Select a subject</option>
-                  {subjects.map((item) => (
-                    <option key={item}>{item}</option>
-                  ))}
-                </select>
-              </Field>
-              <Field hint="Questions are taken from books in this language." label="Paper language">
-                <Segmented name="Paper language" onChange={setLanguage} options={LANGUAGES} value={language} />
-              </Field>
-            </div>
+            <Field label="Subject">
+              <select className={inputClass} onChange={(e) => chooseSubject(e.target.value)} required value={subject}>
+                <option value="">Select a subject</option>
+                {subjects.map((item) => (
+                  <option key={item}>{item}</option>
+                ))}
+              </select>
+            </Field>
           )}
+        </Step>
+
+        <Step disabled={!board || !subject} number="3" title="Choose the medium">
+          <Field
+            hint={
+              medium === "semi"
+                ? `Semi-English: Maths and Science in English, other subjects in Marathi (${label(LANGUAGES, language)} questions for ${subject || "this subject"}).`
+                : "Questions are taken from the books of this medium."
+            }
+            label="Medium"
+          >
+            <Segmented name="Medium" onChange={chooseMedium} options={MEDIUMS} value={medium} />
+          </Field>
           {stats.data && (
             <p className="mt-3 text-sm text-slate-500">
-              {stats.data.model_paper
-                ? `The layout will follow “${stats.data.model_paper.title}” from ${stats.data.model_paper.source_name}.`
-                : "No model question paper is saved for this subject yet: questions will be grouped by difficulty."}
+              {stats.data.total
+                ? stats.data.model_paper
+                  ? `The layout will follow “${stats.data.model_paper.title}”.`
+                  : "No model question paper is saved for this subject yet: questions will be grouped by difficulty."
+                : `No ${label(LANGUAGES, language)} questions are saved for ${subject} yet.`}
             </p>
           )}
           <Alert>{stats.error}</Alert>
         </Step>
 
-        <Step disabled={!board || !subject} number="3" title="How many questions, and what share of each level?">
-          <div className="grid gap-4 sm:grid-cols-4">
-            <Field
-              hint={
-                available
-                  ? `${stats.data.total} usable${stats.data.needs_figure ? ` (${stats.data.needs_figure} need a textbook figure)` : ""}`
-                  : undefined
-              }
-              label="Total questions"
-            >
-              <input
-                className={inputClass}
-                inputMode="numeric"
-                max="200"
-                min="1"
-                onChange={(e) => setTotalQuestions(e.target.value)}
-                type="number"
-                value={totalQuestions}
-              />
+        <Step disabled={!board || !subject} number="4" title="Choose the paper type">
+          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+            <Field label="Paper type">
+              <select className={inputClass} onChange={(e) => setPaperType(e.target.value)} required value={paperType}>
+                <option value="">Select the paper type</option>
+                {(types.data?.paper_types || []).map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
             </Field>
-            {DIFFICULTIES.map((d) => {
-              const tooFew = available && counts[d.id] > available[d.id];
-              return (
-                <Field
-                  hint={
-                    <span className={tooFew ? "font-medium text-red-600" : undefined}>
-                      = {counts[d.id]} question{counts[d.id] === 1 ? "" : "s"}
-                      {available ? ` · ${available[d.id]} available` : ""}
-                    </span>
-                  }
-                  key={d.id}
-                  label={`${d.label} (%)`}
-                >
-                  <div className="relative">
-                    <input
-                      className={`${inputClass} pr-8`}
-                      inputMode="numeric"
-                      max="100"
-                      min="0"
-                      onChange={(e) => setPercent({ ...percent, [d.id]: e.target.value })}
-                      placeholder="0"
-                      type="number"
-                      value={percent[d.id]}
-                    />
-                    <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-slate-400">
-                      %
-                    </span>
-                  </div>
-                </Field>
-              );
-            })}
+            {spec && (
+              <p className="rounded-lg bg-slate-50 px-4 py-2.5 text-sm font-semibold text-slate-800 ring-1 ring-slate-200">
+                {spec.marks} marks · {hours(spec.minutes)}
+              </p>
+            )}
+          </div>
+          {types.data && (
+            <p className="mt-2 text-xs text-slate-500">
+              {types.data.language_subject
+                ? "Language subject: class and unit tests are 40 marks, midterm and full portion 80 marks."
+                : "Class and unit tests are 20 marks, midterm and full portion 40 marks."}{" "}
+              20 marks: 1 hour · 40 marks: 2 hours · 80 marks: 3 hours.
+            </p>
+          )}
+        </Step>
+
+        {spec && !fullPortion && (
+          <Step number="5" title="Choose the lessons">
+            {lessons.length ? (
+              <>
+                <div className="mb-2 flex gap-3 text-sm">
+                  <button className="font-semibold text-brand" onClick={() => setChosenLessons(lessons.map((l) => l.lesson_number))} type="button">
+                    Select all
+                  </button>
+                  <button className="text-slate-500" onClick={() => setChosenLessons([])} type="button">
+                    Clear
+                  </button>
+                  <span className="text-slate-500">{chosenLessons.length} chosen</span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {lessons.map((lesson) => (
+                    <label
+                      className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm ${
+                        chosenLessons.includes(lesson.lesson_number) ? "border-brand bg-blue-50" : "border-slate-200 bg-white"
+                      }`}
+                      key={lesson.lesson_number}
+                    >
+                      <input
+                        checked={chosenLessons.includes(lesson.lesson_number)}
+                        className="mt-0.5"
+                        onChange={() => toggleLesson(lesson.lesson_number)}
+                        type="checkbox"
+                      />
+                      <span>
+                        <span className="font-semibold text-slate-900">
+                          {language === "mr" ? "पाठ" : "Lesson"} {lesson.lesson_number}:
+                        </span>{" "}
+                        {lesson.lesson_title}
+                        <span className="block text-xs text-slate-500">{lessonQuestions(lesson).length} questions</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <EmptyState title="No lessons yet">Upload this subject's textbook in this medium first.</EmptyState>
+            )}
+          </Step>
+        )}
+
+        <Step disabled={!spec || !lessonsReady} number={spec && !fullPortion ? "6" : "5"} title="Share of easy, medium and difficult marks">
+          <div className="grid gap-4 sm:grid-cols-3">
+            {DIFFICULTIES.map((d) => (
+              <Field
+                hint={spec ? `≈ ${Math.round((spec.marks * (Number(percent[d.id]) || 0)) / 100)} marks` : undefined}
+                key={d.id}
+                label={`${d.label} (%)`}
+              >
+                <div className="relative">
+                  <input
+                    className={`${inputClass} pr-8`}
+                    inputMode="numeric"
+                    max="100"
+                    min="0"
+                    onChange={(e) => setPercent({ ...percent, [d.id]: e.target.value })}
+                    placeholder="0"
+                    type="number"
+                    value={percent[d.id]}
+                  />
+                  <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-slate-400">%</span>
+                </div>
+              </Field>
+            ))}
           </div>
           <p className={`mt-3 text-sm ${percentTotal === 100 ? "text-slate-500" : "font-medium text-red-600"}`}>
             Percentages add up to {percentTotal}%{percentTotal === 100 ? "." : " (they must add up to 100%)."}
           </p>
-          <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+          {spec && lessonsReady && !enough && (
+            <p className="mt-1 text-sm font-medium text-red-600">
+              The chosen lessons have questions worth only {availableMarks} marks. Choose more lessons for a {spec.marks}-mark paper.
+            </p>
+          )}
+          <div className="mt-4">
             <Field label="Paper title (optional)">
               <input
                 className={inputClass}
@@ -212,26 +294,14 @@ function CreatePaper({ navigate }) {
                 value={title}
               />
             </Field>
-            <Field hint="Default: from the model paper" label="Time in minutes (optional)">
-              <input
-                className={inputClass}
-                inputMode="numeric"
-                max="600"
-                min="0"
-                onChange={(e) => setDuration(e.target.value)}
-                type="number"
-                value={duration}
-              />
-            </Field>
           </div>
         </Step>
 
         <Alert>{error}</Alert>
         <div className="flex flex-wrap items-center gap-3">
-          <Button busy={busy} disabled={!board || !subject || !ready} type="submit">
-            {busy ? "Creating paper…" : `Create paper (${total} questions)`}
+          <Button busy={busy} disabled={!ready} type="submit">
+            {busy ? "Creating paper…" : spec ? `Create paper (${spec.marks} marks, ${hours(spec.minutes)})` : "Create paper"}
           </Button>
-
         </div>
       </form>
     </Card>

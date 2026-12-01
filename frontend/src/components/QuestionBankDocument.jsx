@@ -116,7 +116,25 @@ function QuestionList({ questions, heading, onChanged }) {
  * A printable, lesson-wise question bank. `parts` picks which lists to show ("textbook", "guide",
  * "pyq"); lessons with none of them are left out. Pass `onChanged` to allow editing.
  */
-export default function QuestionBankDocument({ title, board, subject, language, lessons, parts = ["textbook", "guide", "pyq"], onChanged }) {
+export function lessonName(lesson, language = "en") {
+  const number = lesson.lesson_number ? `${language === "mr" ? "पाठ" : "Lesson"} ${lesson.lesson_number}: ` : "";
+  return `${number}${lesson.lesson_title}`;
+}
+
+export function lessonId(lesson) {
+  return `${lesson.lesson_number}|${lesson.lesson_title}`;
+}
+
+export default function QuestionBankDocument({
+  title,
+  board,
+  subject,
+  language,
+  lessons,
+  parts = ["textbook", "guide", "pyq"],
+  onChanged,
+  onDownloadLesson,
+}) {
   const shown = BANK_PARTS.filter((part) => parts.includes(part.id));
   const visible = lessons.filter((lesson) => shown.some((part) => (lesson[part.id] || []).length));
   const headed = shown.length > 1;
@@ -132,10 +150,18 @@ export default function QuestionBankDocument({ title, board, subject, language, 
 
       {visible.map((lesson) => (
         <section className="mt-8" key={`${lesson.lesson_number}-${lesson.lesson_title}`}>
-          <h2 className="break-after-avoid border-b border-slate-300 pb-1.5 text-lg font-bold text-slate-900">
-            {lesson.lesson_number ? `${language === "mr" ? "पाठ" : "Lesson"} ${lesson.lesson_number}: ` : ""}
-            {lesson.lesson_title}
-          </h2>
+          <div className="flex items-end justify-between gap-3 border-b border-slate-300 pb-1.5">
+            <h2 className="break-after-avoid text-lg font-bold text-slate-900">{lessonName(lesson, language)}</h2>
+            {onDownloadLesson && (
+              <button
+                className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-brand ring-1 ring-inset ring-slate-300 hover:bg-blue-50 print:hidden"
+                onClick={() => onDownloadLesson(lesson)}
+                type="button"
+              >
+                Download PDF
+              </button>
+            )}
+          </div>
           {shown.map((part) => (
             <QuestionList
               heading={headed && (lesson[part.id] || []).length ? (language === "mr" ? part.headingMr : part.heading) : ""}

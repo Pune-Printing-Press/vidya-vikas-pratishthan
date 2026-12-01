@@ -18,7 +18,8 @@ _STOPWORDS = set(
 
 
 def tokens(text: str) -> List[str]:
-    words = re.findall(r"[^\W\d_]{3,}", text.casefold())
+    # Devanagari vowel signs and halant are not "word" characters to `\w`: include them explicitly.
+    words = re.findall(r"(?:[^\W\d_]|[ऀ-ॣॱ-ॿ]){3,}", text.casefold())
     return [word for word in words if word not in _STOPWORDS]
 
 
@@ -47,6 +48,28 @@ class LessonMatcher:
         scores = [sum(vector.get(word, 0.0) * value for word, value in query.items()) / norm for vector in self.vectors]
         best = max(range(len(scores)), key=scores.__getitem__)
         return self.lessons[best] if scores[best] >= minimum else None
+
+
+def lesson_ranges(questions: List[Dict[str, Any]], first_page: int = 1) -> List[Tuple[str, str, int, int]]:
+    """(number, title, first page, last page) of each lesson. A lesson's exercise is at its end, so
+    lesson N runs from the page after lesson N-1's last question to its own last question."""
+    last_page: Dict[Tuple[str, str], int] = {}
+    order: List[Tuple[str, str]] = []
+    for question in sorted(questions, key=lambda q: q.get("seq", 0)):
+        key = (question.get("lesson_number", ""), question.get("lesson_title", ""))
+        if not key[0]:
+            continue
+        if key not in last_page:
+            order.append(key)
+        last_page[key] = max(last_page.get(key, 0), question.get("page") or 0)
+    ranges = []
+    start = first_page
+    for key in order:
+        end = last_page[key]
+        if end >= start:
+            ranges.append((key[0], key[1], start, end))
+            start = end + 1
+    return ranges
 
 
 def lesson_texts(questions: List[Dict[str, Any]], pages: Dict[int, str]) -> List[Tuple[str, str, str]]:

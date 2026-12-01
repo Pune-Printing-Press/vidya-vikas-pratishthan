@@ -16,7 +16,7 @@ from pymongo.errors import PyMongoError
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from . import bank  # noqa: E402
-from .lessons import LessonMatcher, lesson_texts  # noqa: E402
+from .lessons import LessonMatcher, lesson_ranges, lesson_texts  # noqa: E402
 from .parser import parse_document  # noqa: E402
 
 # The browser extracts page text (with OCR for scanned pages) and sends it in batches.
@@ -102,6 +102,7 @@ def public_paper(paper: Dict[str, Any]) -> Dict[str, Any]:
     keys = (
         "paper_id", "board", "subject", "language", "title", "duration_minutes", "total_marks",
         "general_instructions", "sections", "counts", "pattern", "translations",
+        "paper_type", "lessons", "medium_label",
     )
     result = {key: paper.get(key) for key in keys}
     result["translations"] = result["translations"] or {}
@@ -245,6 +246,54 @@ def save_pages(source_id: str, batch: PageBatch) -> Dict[str, Any]:
     return {"pages_done": pages_done}
 
 
+def page_lessons_from_english(source: Dict[str, Any], pages: List[Any]) -> Optional[Dict[int, Any]]:
+    """For a Marathi textbook: each page's lesson, taken from the English edition of the same book.
+    Balbharati's two editions have the same pages, and scanned Marathi headings are often unreadable."""
+    if source["source_type"] != "textbook" or source["language"] == "en":
+        return None
+    database = get_database()
+    english = database["sources"].find_one(
+        {**subject_filter(source["board"], source["subject"], "en"), "source_type": "textbook"}, {"_id": 0}
+    )
+    if not english or abs(int(english.get("total_pages") or 0) - int(source["total_pages"])) > 2:
+        return None
+    questions = list(
+        database["questions"].find(
+            {"source_id": english["source_id"]}, {"_id": 0, "lesson_number": 1, "lesson_title": 1, "page": 1, "seq": 1}
+        )
+    )
+    # Lesson titles in the book's own language where its headings could be read.
+    own_titles: Dict[str, str] = {}
+    for item in parse_document(pages, source["source_type"], source["language"])["questions"]:
+        own_titles.setdefault(item["lesson_number"], item["lesson_title"])
+    mapping = {}
+    for number, title, start, end in lesson_ranges(questions):
+        for page in range(start, end + 1):
+            mapping[page] = (number, own_titles.get(number) or title)
+    return mapping or None
+
+
+def textbook_lessons(source: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """For a guide: the lessons of the subject's textbook (number -> title, in book order)."""
+    if source["source_type"] != "guide":
+        return None
+    database = get_database()
+    textbook_ids = [
+        item["source_id"]
+        for item in database["sources"].find(
+            {**subject_filter(source["board"], source["subject"], source["language"]), "source_type": "textbook"},
+            {"_id": 0, "source_id": 1},
+        )
+    ]
+    lessons: Dict[str, str] = {}
+    for question in database["questions"].find(
+        {"source_id": {"$in": textbook_ids}, "lesson_number": {"$ne": ""}},
+        {"_id": 0, "lesson_number": 1, "lesson_title": 1, "seq": 1},
+    ).sort("seq", ASCENDING):
+        lessons.setdefault(question["lesson_number"], question["lesson_title"])
+    return lessons or None
+
+
 def assign_lessons(source: Dict[str, Any], parsed: Dict[str, Any]) -> None:
     """Puts question-paper questions under the textbook lesson whose text they match best."""
     database = get_database()
@@ -323,7 +372,9 @@ def complete_source(source_id: str) -> Dict[str, Any]:
     if not pages:
         raise HTTPException(status_code=400, detail="No page text was received for this upload.")
 
-    parsed = parse_document(pages, source["source_type"], source["language"])
+    parsed = parse_document(
+        pages, source["source_type"], source["language"], textbook_lessons(source), page_lessons_from_english(source, pages)
+    )
     if source["source_type"] == "question_paper":
         try:
             assign_lessons(source, parsed)
@@ -477,15 +528,30 @@ class PaperCreate(BaseModel):
     board: Board
     subject: str = Field(min_length=1, max_length=80)
     language: Language = "en"
+    # With paper_type: the percentage of the marks for each difficulty. Without: question counts.
     easy: int = Field(0, ge=0, le=100)
     medium: int = Field(0, ge=0, le=100)
     hard: int = Field(0, ge=0, le=100)
     title: str = Field("", max_length=120)
     duration_minutes: int = Field(0, ge=0, le=600)
+    paper_type: Optional[Literal["full_portion", "unit_test_1", "unit_test_2", "midterm", "class_test"]] = None
+    lessons: List[str] = Field(default_factory=list, max_length=60)  # lesson numbers; ignored for full portion
+    medium_label: str = Field("", max_length=40)  # shown on the paper, e.g. "Semi-English"
+
+
+@app.get("/api/paper-types")
+def list_paper_types(subject: str = "") -> Dict[str, Any]:
+    """Each paper type's marks and time for the subject (language subjects get more marks)."""
+    return {
+        "language_subject": bank.is_language_subject(subject),
+        "paper_types": [bank.paper_spec(paper_type, subject) for paper_type in bank.PAPER_TYPES],
+    }
 
 
 @app.post("/api/papers")
 def create_paper(request: PaperCreate) -> Dict[str, Any]:
+    if request.paper_type:
+        return create_typed_paper(request)
     wanted = {"easy": request.easy, "medium": request.medium, "hard": request.hard}
     if sum(wanted.values()) == 0:
         raise HTTPException(status_code=400, detail="Enter how many easy, medium and difficult questions you want.")
@@ -544,6 +610,76 @@ def create_paper(request: PaperCreate) -> Dict[str, Any]:
     except PyMongoError as error:
         raise HTTPException(status_code=503, detail="The question paper could not be saved.") from error
     return {**public_paper(paper), "note": note}
+
+
+def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
+    """A paper of a given type: its marks and time come from the type, its questions from the chosen
+    lessons (all lessons for a full portion test), split by difficulty by share of the marks."""
+    percent = {"easy": request.easy, "medium": request.medium, "hard": request.hard}
+    if sum(percent.values()) != 100:
+        raise HTTPException(status_code=400, detail="The easy, medium and difficult percentages must add up to 100.")
+    spec = bank.paper_spec(request.paper_type, request.subject)
+    questions = bank.for_papers(load_bank(request.board, request.subject, request.language))
+    if not questions:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No {request.board} {request.subject} questions are saved in this medium yet. Upload a textbook or guide first.",
+        )
+    if not spec["full_portion"]:
+        if not request.lessons:
+            raise HTTPException(status_code=400, detail="Choose the lessons this paper covers.")
+        chosen = {bank.lesson_number(number) for number in request.lessons}
+        questions = [q for q in questions if bank.lesson_number(q.get("lesson_number", "")) in chosen]
+    try:
+        selected = bank.select_by_marks(questions, spec["marks"], percent)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    subject = questions[0]["subject"] if questions else request.subject
+    marathi = request.language == "mr"
+    title = request.title.strip() or f"{request.board} {subject} {'प्रश्नपत्रिका' if marathi else 'Question Paper'}"
+    pattern = find_pattern(request.board, subject, request.language)
+    if pattern:
+        sections = bank.pattern_sections(selected, pattern, request.language, keep_marks=True)
+        general_instructions = pattern.get("general_instructions") or []
+    else:
+        sections = bank.simple_sections(selected, request.language)
+        general_instructions = []
+    general_instructions = general_instructions or (
+        ["सर्व प्रश्न सोडवणे आवश्यक आहे.", "उजवीकडील अंक पूर्ण गुण दर्शवितात."]
+        if marathi
+        else ["All questions are compulsory.", "Figures to the right indicate full marks."]
+    )
+    counts = {d: sum(1 for q in selected if q.get("difficulty") == d) for d in bank.DIFFICULTIES}
+    lesson_titles = []
+    for question in selected:
+        name = question.get("lesson_title", "")
+        if not spec["full_portion"] and name and name not in lesson_titles:
+            lesson_titles.append(name)
+    paper = {
+        "paper_id": str(uuid4()),
+        "board": request.board,
+        "subject": subject,
+        "subject_key": bank.subject_key(subject),
+        "language": request.language,
+        "medium_label": request.medium_label.strip(),
+        "title": title,
+        "paper_type": {"id": spec["id"], "label": spec["label"]},
+        "lessons": sorted({bank.lesson_number(n) for n in request.lessons}) if not spec["full_portion"] else [],
+        "duration_minutes": spec["minutes"],
+        "total_marks": bank.total_marks(sections),
+        "general_instructions": general_instructions,
+        "sections": sections,
+        "counts": counts,
+        "pattern": {"title": pattern["title"], "source_name": pattern["source_name"]} if pattern else None,
+        "translations": {},
+        "created_at": now(),
+    }
+    try:
+        get_database()["papers"].insert_one(dict(paper))
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The question paper could not be saved.") from error
+    return {**public_paper(paper), "note": None if pattern else "No model question paper is saved for this subject, so questions are grouped by difficulty."}
 
 
 def get_paper(paper_id: str) -> Dict[str, Any]:

@@ -24,7 +24,7 @@ const pages = [
     id: "paper",
     label: "Create question paper",
     title: "Create question paper",
-    description: "Choose the board and subject, then the number of questions and the share of easy, medium and difficult ones.",
+    description: "Choose the board, subject, medium and paper type (marks and time follow from it), then the lessons and the share of easy, medium and difficult marks.",
     component: PaperPage,
   },
   {

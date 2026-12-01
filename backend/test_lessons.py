@@ -41,3 +41,31 @@ class GroupingTests(unittest.TestCase):
         self.assertEqual([q["id"] for q in lessons[0]["textbook"]], ["t"])
         self.assertEqual([q["id"] for q in lessons[0]["guide"]], ["g"])
         self.assertEqual([q["id"] for q in lessons[1]["pyq"]], ["p"])
+
+
+class PaperTypeTests(unittest.TestCase):
+    def test_marks_and_time(self):
+        from backend.bank import paper_spec
+
+        self.assertEqual((paper_spec("class_test", "Geography")["marks"], paper_spec("class_test", "Geography")["minutes"]), (20, 60))
+        self.assertEqual(paper_spec("unit_test_1", "English")["marks"], 40)
+        self.assertEqual((paper_spec("midterm", "Science and Technology Part 1")["marks"], paper_spec("midterm", "Science and Technology Part 1")["minutes"]), (40, 120))
+        self.assertEqual((paper_spec("full_portion", "Marathi")["marks"], paper_spec("full_portion", "Marathi")["minutes"]), (80, 180))
+        self.assertEqual(paper_spec("unit_test_2", "Hindi")["marks"], 40)
+
+    def test_selection_adds_up_to_the_marks(self):
+        import random
+
+        from backend.bank import select_by_marks
+
+        questions = [
+            {"question_id": f"{d}{i}", "difficulty": d, "marks": m, "text": "q"}
+            for d, m, n in (("easy", 1, 30), ("medium", 2, 30), ("hard", 4, 30))
+            for i in range(n)
+        ]
+        for total in (20, 40, 80):
+            chosen = select_by_marks(questions, total, {"easy": 30, "medium": 50, "hard": 20}, random.Random(total))
+            self.assertEqual(sum(q["marks"] for q in chosen), total)
+            self.assertEqual(len({q["question_id"] for q in chosen}), len(chosen))
+        with self.assertRaises(ValueError):
+            select_by_marks(questions[:3], 40, {"easy": 100, "medium": 0, "hard": 0})

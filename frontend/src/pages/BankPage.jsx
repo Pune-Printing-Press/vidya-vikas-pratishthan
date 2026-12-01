@@ -1,5 +1,6 @@
 import { useState } from "react";
-import QuestionBankDocument from "../components/QuestionBankDocument.jsx";
+import { flushSync } from "react-dom";
+import QuestionBankDocument, { lessonId, lessonName } from "../components/QuestionBankDocument.jsx";
 import { Alert, Button, Card, EmptyState, Field, Segmented, inputClass } from "../components/ui.jsx";
 import { api, withQuery } from "../lib/api.js";
 import { BANK_PARTS, BOARDS, DIFFICULTIES, LANGUAGES, SOURCE_TYPES, label } from "../lib/constants.js";
@@ -65,6 +66,8 @@ function SubjectBank() {
   const [subject, setSubject] = useState("");
   const [language, setLanguage] = useState("en");
   const [part, setPart] = useState("all");
+  const [lessonFilter, setLessonFilter] = useState("all");
+  const [printing, setPrinting] = useState(null); // one lesson being saved as its own PDF
   const subjects = useSubjects(board);
   const chosen = subject && subjects.includes(subject) ? subject : subjects[0] || "";
   const { data, error, loading, reload } = useLoad(
@@ -74,12 +77,23 @@ function SubjectBank() {
 
   const parts = part === "all" ? ALL_PARTS : [part];
   const partInfo = BANK_PARTS.find((item) => item.id === part);
-  const lessons = data?.lessons || [];
+  const allLessons = data?.lessons || [];
+  const withParts = allLessons.filter((lesson) => countQuestions([lesson], parts));
+  const single = printing || allLessons.find((lesson) => lessonId(lesson) === lessonFilter);
+  const lessons = single ? [single] : withParts;
   const shownCount = countQuestions(lessons, parts);
-  const title = `${chosen} – ${partInfo ? partInfo.title : "Question Bank"}`;
+  const kind = partInfo ? partInfo.title : "Question Bank";
+  const title = single ? `${chosen} – ${lessonName(single, language)} – ${kind}` : `${chosen} – ${kind}`;
+
+  function downloadLesson(lesson) {
+    const name = `${chosen} – ${lessonName(lesson, language)} – ${kind}`;
+    flushSync(() => setPrinting(lesson)); // show only this lesson while the print dialog is open
+    printDocument(`${board} ${name}`);
+    setPrinting(null);
+  }
   const filterOptions = [
-    { id: "all", label: `All (${countQuestions(lessons)})` },
-    ...BANK_PARTS.map((item) => ({ id: item.id, label: `${item.label} (${countQuestions(lessons, [item.id])})` })),
+    { id: "all", label: `All (${countQuestions(allLessons)})` },
+    ...BANK_PARTS.map((item) => ({ id: item.id, label: `${item.label} (${countQuestions(allLessons, [item.id])})` })),
   ];
 
   return (
@@ -102,9 +116,19 @@ function SubjectBank() {
           </Field>
         </div>
         {data && (
-          <div className="mt-4">
-            <Field hint="Download PDF saves only the questions shown, lesson by lesson." label="Questions from">
+          <div className="mt-4 grid gap-4 lg:grid-cols-[auto_minmax(0,1fr)] lg:items-end">
+            <Field label="Questions from">
               <Segmented name="Questions from" onChange={setPart} options={filterOptions} value={part} />
+            </Field>
+            <Field hint="Each lesson also has its own Download PDF button." label="Lesson">
+              <select className={inputClass} onChange={(e) => setLessonFilter(e.target.value)} value={lessonFilter}>
+                <option value="all">All lessons ({withParts.length})</option>
+                {withParts.map((lesson) => (
+                  <option key={lessonId(lesson)} value={lessonId(lesson)}>
+                    {lessonName(lesson, language)} ({countQuestions([lesson], parts)})
+                  </option>
+                ))}
+              </select>
             </Field>
           </div>
         )}
@@ -140,6 +164,7 @@ function SubjectBank() {
                 language={language}
                 lessons={lessons}
                 onChanged={reload}
+                onDownloadLesson={single ? undefined : downloadLesson}
                 parts={parts}
                 subject={chosen}
                 title={title}

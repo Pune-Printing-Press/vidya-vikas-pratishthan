@@ -78,6 +78,10 @@ def group_by_lesson(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
                 "guide": [],
                 "pyq": [],
             }
+        if question.get("source_type") == "textbook" and not lesson.get("from_textbook"):
+            # Show the textbook's lesson title: a guide's OCR'd heading may be garbled.
+            lesson["lesson_title"] = question.get("lesson_title") or lesson["lesson_title"]
+            lesson["from_textbook"] = True
         if question.get("source_type") == "question_paper":
             bucket = "pyq"
         else:
@@ -87,6 +91,7 @@ def group_by_lesson(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
     ordered = sorted(lessons.values(), key=lambda l: _lesson_sort(l["lesson_number"], l["first_seq"]))
     for lesson in ordered:
         lesson.pop("first_seq")
+        lesson.pop("from_textbook", None)
     return ordered
 
 
@@ -148,6 +153,99 @@ def select_questions(
     return selected
 
 
+# Paper types: tests on part of the syllabus are short, the midterm and full-portion tests long.
+PAPER_TYPES = {
+    "full_portion": ("Full portion test", "long"),
+    "unit_test_1": ("Unit test 1", "short"),
+    "unit_test_2": ("Unit test 2", "short"),
+    "midterm": ("Midterm", "long"),
+    "class_test": ("Class test", "short"),
+}
+PAPER_MARKS = {("short", False): 20, ("short", True): 40, ("long", False): 40, ("long", True): 80}
+PAPER_MINUTES = {20: 60, 40: 120, 80: 180}
+_LANGUAGE_SUBJECT = re.compile(
+    r"english|marathi|hindi|sanskrit|urdu|gujarati|kannada|telugu|tamil|bengali|punjabi|french|german|"
+    r"मराठी|हिंदी|हिन्दी|संस्कृत|इंग्रजी",
+    re.IGNORECASE,
+)
+
+
+def is_language_subject(subject: str) -> bool:
+    return bool(_LANGUAGE_SUBJECT.search(subject or ""))
+
+
+def paper_spec(paper_type: str, subject: str) -> Dict[str, Any]:
+    """Marks and time of a paper type: 20/40 marks for a short test, 40/80 for a long one (the
+    larger figure for language subjects); 1 hour for 20 marks, 2 for 40, 3 for 80."""
+    label, length = PAPER_TYPES[paper_type]
+    marks = PAPER_MARKS[(length, is_language_subject(subject))]
+    return {
+        "id": paper_type,
+        "label": label,
+        "marks": marks,
+        "minutes": PAPER_MINUTES[marks],
+        "full_portion": paper_type == "full_portion",
+    }
+
+
+def _split(total: int, percent: Dict[str, int]) -> Dict[str, int]:
+    """Splits `total` by percentages, rounding so the parts add up to the total."""
+    exact = {d: total * max(0, percent.get(d, 0)) / 100 for d in DIFFICULTIES}
+    parts = {d: int(value) for d, value in exact.items()}
+    for d in sorted(DIFFICULTIES, key=lambda d: exact[d] - parts[d], reverse=True):
+        if sum(parts.values()) >= total:
+            break
+        if exact[d] > 0:
+            parts[d] += 1
+    return parts
+
+
+def select_by_marks(
+    questions: List[Dict[str, Any]],
+    total: int,
+    percent: Dict[str, int],
+    rng: Optional[random.Random] = None,
+) -> List[Dict[str, Any]]:
+    """Picks questions at random until they add up to exactly `total` marks, with each difficulty's
+    share of the marks close to `percent`. Returns copies whose "marks" are the marks in the paper.
+
+    Raises ValueError when the questions can't make up the marks.
+    """
+    rng = rng or random.SystemRandom()
+    pools = {d: [q for q in questions if q.get("difficulty") == d] for d in DIFFICULTIES}
+    for pool in pools.values():
+        rng.shuffle(pool)
+    goals = _split(total, percent)
+    selected: List[Dict[str, Any]] = []
+    used = set()
+
+    def take(candidates: List[Dict[str, Any]], budget: int) -> int:
+        for question in candidates:
+            if budget <= 0:
+                break
+            marks = marks_for(question)
+            if question["question_id"] not in used and marks <= budget:
+                used.add(question["question_id"])
+                selected.append({**question, "marks": marks})
+                budget -= marks
+        return budget
+
+    left = sum(take(pools[d], goals[d]) for d in DIFFICULTIES)
+    if left:
+        # Fill what a difficulty couldn't, from any difficulty, nearest difficulty first.
+        rest = [q for d in ("medium", "easy", "hard") for q in pools[d]]
+        left = take(rest, left)
+    if left:
+        spare = [q for d in ("medium", "easy", "hard") for q in pools[d] if q["question_id"] not in used]
+        if not spare:
+            raise ValueError(
+                f"Not enough questions for a {total}-mark paper in the chosen lessons "
+                f"({total - left} marks found). Choose more lessons or another paper type."
+            )
+        selected.append({**spare[0], "marks": left})  # the last question carries the remaining marks
+    return selected
+
+
 def marks_for(question: Dict[str, Any]) -> int:
     marks = question.get("marks") or 0
     return marks if marks > 0 else DEFAULT_MARKS.get(question.get("difficulty", "medium"), 2)
@@ -197,7 +295,9 @@ _DEFAULT_TITLES = {
 }
 
 
-def pattern_sections(selected: List[Dict[str, Any]], pattern: Dict[str, Any], language: str = "en") -> List[Dict[str, Any]]:
+def pattern_sections(
+    selected: List[Dict[str, Any]], pattern: Dict[str, Any], language: str = "en", keep_marks: bool = False
+) -> List[Dict[str, Any]]:
     """Lay out the selected questions like the model paper.
 
     Each question goes to the first section of the same question type that still has room,
@@ -244,7 +344,11 @@ def pattern_sections(selected: List[Dict[str, Any]], pattern: Dict[str, Any], la
             {
                 "title": f"{prefix}{len(sections) + 1} {title}",
                 "instructions": slot["instructions"],
-                "questions": [_paper_question(q, slot["marks"] or marks_for(q)) for q in slot["questions"]],
+                # keep_marks: the paper's total is fixed, so each question keeps the marks it was picked with.
+                "questions": [
+                    _paper_question(q, marks_for(q) if keep_marks else (slot["marks"] or marks_for(q)))
+                    for q in slot["questions"]
+                ],
             }
         )
     return sections

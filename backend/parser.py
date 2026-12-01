@@ -148,6 +148,10 @@ def needs_figure(question_type: str, text: str) -> bool:
 RE_PAPER_FOOTER = re.compile(r"\s*(?:\S{0,6}\s*)?\b1?0\s*\w{0,2}\s*-?\s*(?:practice|preliminary|prelim|board)\s+exam\b.*$|\s*\(?\s*P\.?\s*T\.?\s*O\.?\s*\)?\s*$", re.I | re.S)
 
 
+RE_GUIDE_NOTE = re.compile(r"^\d{1,2}\.\d{1,2}\s+[A-Z][^:?]{2,60}:")
+# A guide's running page header: "8 GEOGRAPHY DIGEST : STANDARD X" or "HISTORY DIGEST : STD. X 12".
+RE_GUIDE_HEADER = re.compile(r"\s*\b\d{0,3}\s*[A-Z][A-Z &.\-]*\bDIGEST\s*:\s*(?:STANDARD|STD\.?)\s*X\b\s*\d{0,3}")
+
 RE_INSTRUCTIONS = re.compile(r"^(?:general\s+)?(?:instructions?|notes?|सूचना)\s*[:\-–]?\s*$", re.I)
 
 INSTRUCTION_WORDS = re.compile(
@@ -323,18 +327,20 @@ class DocumentParser:
         for page, text in pages[:20]:
             # "1.2 Title" lines without page numbers only count on a page headed Contents/Index.
             dotted = bool(re.search(r"(?i)\b(?:contents|index)\b|अनुक्रमणिका|अनुक्रम", text))
+            # OCR'd contents tables start lines with the table's rule: "| 3. Life Processes ...".
+            lines = [re.sub(r"^[|\[\]~—\-\s]+", "", clean(line)) for line in text.splitlines()]
             entries = [
-                RE_TOC_LINE.match(clean(line))
-                or RE_TOC_LOOSE.match(clean(line))
-                or (RE_TOC_DOTTED.match(clean(line)) if dotted else None)
-                for line in text.splitlines()
+                RE_TOC_LINE.match(line) or RE_TOC_LOOSE.match(line) or (RE_TOC_DOTTED.match(line) if dotted else None)
+                for line in lines
             ]
             entries = [m for m in entries if m]
             if len(entries) >= 4:
                 found[page] = entries
         if not found:
             return set()
-        best = max(found, key=lambda page: len(found[page]))
+        # A page headed Contents/Index wins over, say, a page listing the board paper's question pattern.
+        headed = [page for page in found if re.search(r"(?i)\b(?:contents|index)\b|अनुक्रमणिका|अनुक्रम", dict(pages).get(page, ""))]
+        best = max(headed or found, key=lambda page: len(found[page]))
         toc_pages = {best}
         for step in (-1, 1):
             page = best + step
@@ -361,6 +367,23 @@ class DocumentParser:
         if position > 5 and not caps_heading:
             return None
         match = RE_TOP_NUM.match(line)
+        dotted_toc = any("." in number for number in self.toc)
+        if self.source_type == "guide" and dotted_toc:
+            # A guide's "1.3= ON WINGS OF COURAGE" or a bare "3.2" heading: the next lessons by number.
+            dotted = re.match(r"^\W{0,3}(\d{1,2}\.\d{1,2})\s*(?:=|$)", line)
+            if dotted:
+                upcoming = dict(self.upcoming_toc_lessons())
+                if dotted.group(1) in upcoming:
+                    return dotted.group(1), upcoming[dotted.group(1)]
+        if caps_heading and match and self.source_type == "guide" and not dotted_toc:
+            # "5. PROBABILITY 117": the next lesson, even if OCR garbled its contents entry.
+            number = lesson_no(match.group(1))
+            current = int(self.lesson_number) if self.lesson_number.isdigit() else 0
+            toc_title = self.toc.get(number, "")
+            garbled = not toc_title or "�" in toc_title
+            if number == str(current + 1) and garbled:
+                title = re.sub(r"\s+\d{1,3}$", "", match.group(2)).strip()
+                return number, title.title() if title.upper() == title else title
         if self.toc:
             key = norm_title(match.group(2) if match else line)
             if len(key) >= 4:
@@ -378,17 +401,24 @@ class DocumentParser:
                     if toc_key.startswith(key) and (len(key) >= 8 or (len(key) >= 4 and number == heading_number)):
                         # The contents line may carry extra columns; the heading is the real title.
                         return number, heading_title
+                    if number == heading_number and len(toc_key) >= 6 and key.startswith(toc_key):
+                        return number, title  # "9. HERITAGE MANAGEMENT" for the textbook's "Heritage"
                     if len(key) >= 6 and SequenceMatcher(None, toc_key, key).ratio() >= 0.85:
                         return number, title
             return None
         # No table of contents: "N. Short Title" (or "N Short Title" as the first line) at the top of a
         # page, with N = the next lesson number.
+        if match and re.search(r"\s[0-9०-९%&]{1,2}$", match.group(2)):
+            # A stray OCR mark after the title: "१. तू बुद्धी दे 2".
+            match = RE_TOP_NUM.match(re.sub(r"\s+[0-9०-९%&]{1,2}$", "", line))
         if not match and position == 1:
-            match = RE_TOP_TITLE.match(line)
+            # OCR may read a rule after the number: "4 | भौमितिक रचना".
+            match = RE_TOP_TITLE.match(re.sub(rf"^({NUM})\s*[|।]\s*", r"\1 ", line))
         if (
             match
             and self.region is None
-            and position <= 2
+            # A short heading may sit below OCR'd border ornaments.
+            and (position <= 2 or (position <= 4 and len(match.group(2).split()) <= 3))
             and not match.group(2).rstrip().endswith((".", ":", "।"))
             and not re.search(r"[,;\d०-९]", match.group(2))
             and not is_question_like(match.group(2))
@@ -396,7 +426,8 @@ class DocumentParser:
         ):
             number = to_int(match.group(1))
             current = int(self.lesson_number) if self.lesson_number.isdigit() else 0
-            if number == current + 1:
+            # One lesson's heading may be unreadable in a scan, so the next-but-one is accepted too.
+            if number == current + 1 or (self.source_type != "question_paper" and current and number == current + 2):
                 return str(number), match.group(2).strip()
         return None
 
@@ -405,11 +436,15 @@ class DocumentParser:
         numbers = list(self.toc)
         if self.lesson_number in self.toc:
             start = numbers.index(self.lesson_number) + 1
+        elif self.lesson_number.isdigit():
+            # The current lesson is missing from the contents (OCR): the entries numbered after it.
+            return [(n, t) for n, t in self.toc.items() if n.split(".")[0].isdigit() and int(n.split(".")[0]) > int(self.lesson_number)]
         else:
             start = 0 if not self.lesson_number else len(numbers)
         return [(number, self.toc[number]) for number in numbers[start:]]
 
     def begin_lesson(self, number: str, title: str) -> None:
+        title = title.strip(" |:;—-")  # OCR leaves rules and stray marks around headings
         self.close_group()
         self.finish_lesson()
         self.close_region()
@@ -450,6 +485,7 @@ class DocumentParser:
         self, text: str, page: int, marks: int, instruction: str, strict: bool, starred: bool = False, activity: bool = False
     ) -> None:
         text = RE_PAPER_FOOTER.sub("", RE_INLINE_ANSWER.sub("", text))
+        text = RE_GUIDE_HEADER.sub("", text)
         starred = starred or bool(RE_STAR.search(text))  # textbooks star-mark challenging questions
         figure = needs_figure(classify(instruction, text), f"{instruction} {text}")
         text = RE_STAR.sub(" ", text)
@@ -495,6 +531,8 @@ class DocumentParser:
         if group is None:
             return
         head_text, head_marks = split_marks(group.head.joined())
+        if self.source_type == "guide" and RE_GUIDE_NOTE.match(head_text) and "?" not in head_text:
+            return  # a guide's numbered study notes ("1.1 Field visit : ..."), not questions
         if not head_marks and self.region is not None and group.q_prefixed:
             # Papers print a question's marks as a bare number at the end: "Q.1. Match the following. 4"
             bare = re.match(rf"^(.*?\S)\s+({NUM})$", head_text)
@@ -762,7 +800,7 @@ class DocumentParser:
     def handle_heading(self, line: str) -> bool:
         if len(line) > HEADING_MAX_LEN and not RE_MODEL_PAPER.search(line[:HEADING_MAX_LEN]):
             return False
-        if RE_MODEL_PAPER.search(line) and not RE_TOP_NUM.match(line):
+        if RE_MODEL_PAPER.search(line) and not RE_TOP_NUM.match(line) and not re.match(r"^\W*note\b", line, re.I):
             self.close_group()
             if self.source_type == "question_paper":
                 if self.region and not self.region.sections:
@@ -846,11 +884,29 @@ class DocumentParser:
         parts.append(line[start:].strip())
         return parts
 
-    def parse(self, pages: List[Tuple[int, str]]) -> Dict[str, Any]:
+    def parse(
+        self,
+        pages: List[Tuple[int, str]],
+        lessons: Optional[Dict[str, str]] = None,
+        page_lessons: Optional[Dict[int, Tuple[str, str]]] = None,
+    ) -> Dict[str, Any]:
         toc_pages = self.read_toc(pages) if self.source_type != "question_paper" else set()
+        if lessons:
+            # The subject's textbook lessons fill in contents entries that OCR lost or garbled; an entry
+            # close to the textbook's title is kept, as it matches the guide's own headings exactly.
+            own = self.toc
+            self.toc = {}
+            for number, title in lessons.items():
+                mine = own.get(number, "")
+                close = mine and "�" not in mine and SequenceMatcher(None, norm_title(mine), norm_title(title)).ratio() >= 0.7
+                self.toc[number] = mine if close else title
         for page, text in pages:
             if page in toc_pages or self.done:
                 continue
+            known = (page_lessons or {}).get(page)
+            if known and known[0] != self.lesson_number:
+                self.finish_task()
+                self.begin_lesson(*known)  # the lesson this page belongs to, from the same book in English
             position = 0
             lines = [part for raw in text.splitlines() for part in self.split_inline_items(clean(raw))]
             for index, line in enumerate(lines):
@@ -867,7 +923,7 @@ class DocumentParser:
                     self.pending_star = True  # the star belongs to the question below it
                     continue
                 position += 1
-                lesson = self.lesson_start(line, position) if self.source_type != "question_paper" else None
+                lesson = self.lesson_start(line, position) if self.source_type != "question_paper" and not page_lessons else None
                 if lesson:
                     self.finish_task()
                     self.begin_lesson(*lesson)
@@ -899,6 +955,17 @@ class DocumentParser:
         }
 
 
-def parse_document(pages: List[Tuple[int, str]], source_type: str, language: str) -> Dict[str, Any]:
-    """Parse page texts [(page_number, text), ...] into questions and model-paper layouts."""
-    return DocumentParser(source_type, language).parse(sorted(pages))
+def parse_document(
+    pages: List[Tuple[int, str]],
+    source_type: str,
+    language: str,
+    lessons: Optional[Dict[str, str]] = None,
+    page_lessons: Optional[Dict[int, Tuple[str, str]]] = None,
+) -> Dict[str, Any]:
+    """Parse page texts [(page_number, text), ...] into questions and model-paper layouts.
+
+    `lessons` (lesson number -> title, in order) replaces the document's own contents page.
+    `page_lessons` (page -> (lesson number, title)) sets each page's lesson directly, for a textbook
+    whose headings can't be read but whose pages match another edition's.
+    """
+    return DocumentParser(source_type, language).parse(sorted(pages), lessons, page_lessons)

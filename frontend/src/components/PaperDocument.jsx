@@ -25,6 +25,11 @@ export default function PaperDocument({ paper, content, language, showDifficulty
           {paper.board} · {paper.subject}
         </p>
         <h1 className="mt-2 text-2xl font-bold text-slate-900">{content.title}</h1>
+        {(paper.paper_type || paper.medium_label) && (
+          <p className="mt-1 text-sm font-medium text-slate-600">
+            {[paper.paper_type?.label, paper.medium_label && `${paper.medium_label} medium`].filter(Boolean).join(" · ")}
+          </p>
+        )}
       </header>
       <div className="mt-4 flex justify-between border-y-2 border-slate-900 py-2 text-sm font-semibold text-slate-900">
         <span>

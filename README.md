@@ -23,17 +23,21 @@ folder on Vercel, configured by one `.env` file.
    English/Marathi data on first use). Only the text is sent to the server, so any
    PDF size works. The server then finds lessons, questions, marks and model-paper
    sections with rules, and estimates each question's difficulty.
-2. **Question bank.** Filter by source (Textbook, Navneet guide, PYQs) and download each as its own
+2. **Question bank.** Filter by source (Textbook, Navneet guide, PYQs) and by lesson; download the
+   whole bank or a single lesson (each lesson has its own Download PDF button) as its own
    lesson-wise PDF. Map and graph questions are tagged; those that need a figure printed in the
    textbook are kept in the bank but not used in papers. View questions lesson by lesson, for one upload or a whole
    subject, and download them as a PDF. Correct a question's difficulty, fix its
    text, or delete it in place.
-3. **Create question paper.** Choose the board, then the subject, then the total number of
-   questions and what percentage should be easy, medium and difficult (the percentages must
-   add up to 100). Questions are picked at random.
+3. **Create question paper.** Choose the board, subject, medium (English, Marathi or Semi-English:
+   Maths and Science in English, other subjects in Marathi) and paper type. The type sets the marks
+   and time: class tests and unit tests 1 and 2 are 20 marks (40 for language subjects such as
+   English, Marathi and Hindi), midterms and full-portion tests 40 marks (80 for languages); 20 marks
+   take 1 hour, 40 marks 2 hours and 80 marks 3 hours. For any test but the full portion, tick the
+   lessons it covers. Then set the share of the marks for easy, medium and difficult questions (it
+   must add up to 100). Questions are picked at random until they add up to the marks.
    If a model question paper was uploaded for the subject, questions are placed in
-   its sections by question type and marks. Otherwise they are grouped by
-   difficulty.
+   its sections by question type. Otherwise they are grouped by difficulty.
 4. **Translate to Marathi.** English papers are translated with the translator
    built into Google Chrome 138+ or Microsoft Edge on a computer. It runs on the
    device and is free. The translation is saved and can be opened in any browser.
@@ -118,7 +122,8 @@ Run the backend tests with `python -m pytest backend`.
 | GET / DELETE | `/api/sources`, `/api/sources/{id}` | List or delete uploads (deleting removes their questions) |
 | GET | `/api/sources/{id}/question-bank` | Lesson-wise bank of one upload |
 | GET | `/api/question-bank?board=&subject=&language=` | Lesson-wise bank of a subject, with difficulty counts |
-| POST | `/api/papers` | Create a paper: `board`, `subject`, `language`, `easy`, `medium`, `hard` |
+| POST | `/api/papers` | Create a paper: `board`, `subject`, `language`, `paper_type`, `lessons`, and `easy`/`medium`/`hard` as percentages of the marks |
+| GET | `/api/paper-types?subject=` | Marks and time of each paper type for a subject |
 | GET / DELETE | `/api/papers`, `/api/papers/{id}` | List, open or delete papers |
 | PATCH / DELETE | `/api/questions/{id}` | Change a question's `text` or `difficulty`, or delete it |
 | PUT | `/api/papers/{id}/translations/mr` | Save the Marathi translation |
