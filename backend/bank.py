@@ -40,11 +40,12 @@ def lesson_key(number: str, title: str) -> str:
     return f"t:{' '.join((title or '').split()).casefold()}"
 
 
-def _lesson_sort(number: str, first_seq: int) -> Tuple[int, float, int]:
-    match = re.match(r"\d+", lesson_number(number))
-    if match:
-        return (0, float(match.group()), first_seq)
-    return (1, 0.0, first_seq)
+def _lesson_sort(number: str, first_seq: int) -> Tuple[int, Tuple[int, ...], int]:
+    """Lesson "1.5" before "1.10" before "2"; lessons without a number go last."""
+    parts = re.match(r"\d+(?:\.\d+)*", lesson_number(number))
+    if parts:
+        return (0, tuple(int(part) for part in parts.group().split(".")), first_seq)
+    return (1, (), first_seq)
 
 
 def dedupe(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -62,7 +63,7 @@ def dedupe(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def group_by_lesson(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Group questions into lessons, ordered by lesson number then first appearance.
 
-    Each lesson lists textbook questions first, then guide and model-paper questions.
+    Each lesson lists textbook questions, guide questions and previous-year paper questions (pyq).
     """
     lessons: Dict[str, Dict[str, Any]] = {}
     for question in sorted(questions, key=lambda q: q.get("seq", 0)):
@@ -75,8 +76,12 @@ def group_by_lesson(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
                 "first_seq": question.get("seq", 0),
                 "textbook": [],
                 "guide": [],
+                "pyq": [],
             }
-        bucket = "textbook" if question.get("origin") == "textbook" else "guide"
+        if question.get("source_type") == "question_paper":
+            bucket = "pyq"
+        else:
+            bucket = "textbook" if question.get("origin") == "textbook" else "guide"
         lesson[bucket].append(public_question(question))
 
     ordered = sorted(lessons.values(), key=lambda l: _lesson_sort(l["lesson_number"], l["first_seq"]))
@@ -94,9 +99,15 @@ def public_question(question: Dict[str, Any]) -> Dict[str, Any]:
         "difficulty": question.get("difficulty", "medium"),
         "marks": question.get("marks", 0),
         "page": question.get("page"),
+        "needs_figure": bool(question.get("needs_figure")),
         "lesson_number": question.get("lesson_number", ""),
         "lesson_title": question.get("lesson_title", ""),
     }
+
+
+def for_papers(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Questions a paper can use: not those that need a map or graph printed in the textbook."""
+    return [question for question in questions if not question.get("needs_figure")]
 
 
 def difficulty_counts(questions: Iterable[Dict[str, Any]]) -> Dict[str, int]:
@@ -180,6 +191,8 @@ _DEFAULT_TITLES = {
     "one_word": "Answer in one word",
     "long_answer": "Answer the following in detail",
     "diagram": "Draw and label the diagrams",
+    "map": "Answer the following map questions",
+    "graph": "Answer the following graph questions",
     "numerical": "Solve the following",
 }
 

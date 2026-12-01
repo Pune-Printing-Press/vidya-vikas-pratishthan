@@ -2,12 +2,14 @@ import { useState } from "react";
 import QuestionBankDocument from "../components/QuestionBankDocument.jsx";
 import { Alert, Button, Card, EmptyState, Field, Segmented, inputClass } from "../components/ui.jsx";
 import { api, withQuery } from "../lib/api.js";
-import { BOARDS, DIFFICULTIES, LANGUAGES, SOURCE_TYPES, label } from "../lib/constants.js";
+import { BANK_PARTS, BOARDS, DIFFICULTIES, LANGUAGES, SOURCE_TYPES, label } from "../lib/constants.js";
 import { useLoad, useSubjects } from "../lib/hooks.js";
 import { printDocument } from "../lib/print.js";
 
-function countQuestions(lessons) {
-  return lessons.reduce((sum, lesson) => sum + lesson.textbook.length + lesson.guide.length, 0);
+const ALL_PARTS = BANK_PARTS.map((part) => part.id);
+
+function countQuestions(lessons, parts = ALL_PARTS) {
+  return lessons.reduce((sum, lesson) => sum + parts.reduce((n, part) => n + (lesson[part] || []).length, 0), 0);
 }
 
 function SourceBank({ sourceId, navigate }) {
@@ -16,7 +18,6 @@ function SourceBank({ sourceId, navigate }) {
   if (error) return <Alert>{error}</Alert>;
 
   const { source, lessons } = data;
-  const showGuide = source.source_type !== "textbook";
   const title = `${source.subject} – Question Bank`;
   return (
     <div className="space-y-5">
@@ -48,9 +49,8 @@ function SourceBank({ sourceId, navigate }) {
             language={source.language}
             lessons={lessons}
             onChanged={reload}
-            showGuide={showGuide}
             subject={source.subject}
-            title={showGuide ? `${title} (Textbook + Guide)` : title}
+            title={title}
           />
         </div>
       ) : (
@@ -64,12 +64,23 @@ function SubjectBank() {
   const [board, setBoard] = useState("SSC");
   const [subject, setSubject] = useState("");
   const [language, setLanguage] = useState("en");
+  const [part, setPart] = useState("all");
   const subjects = useSubjects(board);
   const chosen = subject && subjects.includes(subject) ? subject : subjects[0] || "";
   const { data, error, loading, reload } = useLoad(
     () => (chosen ? api(withQuery("/question-bank", { board, subject: chosen, language })) : Promise.resolve(null)),
     [board, chosen, language],
   );
+
+  const parts = part === "all" ? ALL_PARTS : [part];
+  const partInfo = BANK_PARTS.find((item) => item.id === part);
+  const lessons = data?.lessons || [];
+  const shownCount = countQuestions(lessons, parts);
+  const title = `${chosen} – ${partInfo ? partInfo.title : "Question Bank"}`;
+  const filterOptions = [
+    { id: "all", label: `All (${countQuestions(lessons)})` },
+    ...BANK_PARTS.map((item) => ({ id: item.id, label: `${item.label} (${countQuestions(lessons, [item.id])})` })),
+  ];
 
   return (
     <div className="space-y-5">
@@ -90,6 +101,13 @@ function SubjectBank() {
             <Segmented name="Language" onChange={setLanguage} options={LANGUAGES} value={language} />
           </Field>
         </div>
+        {data && (
+          <div className="mt-4">
+            <Field hint="Download PDF saves only the questions shown, lesson by lesson." label="Questions from">
+              <Segmented name="Questions from" onChange={setPart} options={filterOptions} value={part} />
+            </Field>
+          </div>
+        )}
       </Card>
 
       {error && <Alert>{error}</Alert>}
@@ -100,7 +118,7 @@ function SubjectBank() {
           <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
             <div className="flex flex-wrap gap-2 text-sm">
               <span className="rounded-lg bg-white px-3 py-1.5 font-semibold text-slate-800 ring-1 ring-slate-200">
-                {data.total} questions
+                {shownCount} questions shown
               </span>
               {DIFFICULTIES.map((d) => (
                 <span className={`rounded-lg px-3 py-1.5 font-medium ring-1 ring-inset ${d.badge}`} key={d.id}>
@@ -108,28 +126,32 @@ function SubjectBank() {
                 </span>
               ))}
               <span className="rounded-lg bg-white px-3 py-1.5 text-slate-600 ring-1 ring-slate-200">
-                {data.model_paper ? `Model paper: ${data.model_paper.title}` : "No model paper yet"}
+                {data.model_paper ? `Paper layout: ${data.model_paper.title}` : "No model paper yet"}
               </span>
             </div>
-            <Button disabled={!data.total} onClick={() => printDocument(`${board} ${chosen} Question Bank`)}>
+            <Button disabled={!shownCount} onClick={() => printDocument(`${board} ${title}`)}>
               Download PDF
             </Button>
           </div>
-          {data.total ? (
+          {shownCount ? (
             <div className="rounded-xl border border-slate-200 shadow-sm print:border-0 print:shadow-none">
               <QuestionBankDocument
                 board={board}
                 language={language}
-                lessons={data.lessons}
+                lessons={lessons}
                 onChanged={reload}
-                showGuide
+                parts={parts}
                 subject={chosen}
-                title={`${chosen} – Question Bank`}
+                title={title}
               />
             </div>
           ) : (
-            <EmptyState title={`No ${label(LANGUAGES, language)} questions for ${chosen}`}>
-              Upload the {label(LANGUAGES, language)} textbook or guide for this subject.
+            <EmptyState title={`No ${partInfo ? partInfo.label : label(LANGUAGES, language)} questions for ${chosen}`}>
+              {partInfo?.id === "pyq"
+                ? "Upload a previous year question paper for this subject (type: Question paper)."
+                : partInfo?.id === "guide"
+                  ? "Upload the Navneet guide for this subject (type: Guide)."
+                  : `Upload the ${label(LANGUAGES, language)} textbook or guide for this subject.`}
             </EmptyState>
           )}
         </>

@@ -267,3 +267,47 @@ class QuestionPaperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MapGraphTests(unittest.TestCase):
+    PAGES = [
+        (1, "Contents\n1. Population ........ 1\n2. Urbanisation ........ 5\n3. Economy ........ 9\n4. Tourism ........ 12"),
+        (5, "2. Urbanisation\n"
+            "Can you tell ?\n"
+            "Read the graph in fig 7.5 below and answer\n"
+            "the following questions:\n"
+            "What was the percentage of urbanisation\n"
+            "in 1961?\n"
+            "In which decade was urbanisation the\n"
+            "highest?\n"
+            "Geographical explanation\n"
+            "It is clear from the above graph that the growth has been slow.\n"
+            "Try this.\n"
+            "Show the following animals in outline\n"
+            "map of India with the help of signs and symbols.\n"
+            "Bengal Tiger Lion\n"
+            "Gangetic Dolphin\n"
+            "Do you know ?\n"
+            "Exercise\n"
+            "Q 1. Answer in brief:\n"
+            "(a) Draw a line graph of the urban population of Brazil.\n"
+            "(b) Why is urbanisation slow in India?\n"),
+    ]
+
+    def test_activities_and_exercise_questions(self):
+        questions = parse_document(self.PAGES, "textbook", "en")["questions"]
+        by_type = {}
+        for question in questions:
+            by_type.setdefault(question["question_type"], []).append(question)
+        graphs = by_type.get("graph", [])
+        maps = by_type.get("map", [])
+        read_graph = next(q for q in graphs if q["text"].startswith("Read the graph"))
+        self.assertTrue(read_graph["needs_figure"])
+        self.assertIn("fig 7.5", read_graph["text"])
+        self.assertIn("(2) In which decade was urbanisation the highest?", read_graph["text"])
+        draw = next(q for q in graphs if "Draw a line graph" in q["text"])
+        self.assertFalse(draw["needs_figure"])
+        outline = maps[0]
+        self.assertFalse(outline["needs_figure"])
+        self.assertIn("Bengal Tiger Lion, Gangetic Dolphin", outline["text"])
+        self.assertTrue(all(q["lesson_number"] == "2" for q in questions))

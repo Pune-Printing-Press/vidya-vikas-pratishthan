@@ -16,6 +16,7 @@ from pymongo.errors import PyMongoError
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from . import bank  # noqa: E402
+from .lessons import LessonMatcher, lesson_texts  # noqa: E402
 from .parser import parse_document  # noqa: E402
 
 # The browser extracts page text (with OCR for scanned pages) and sends it in batches.
@@ -244,6 +245,37 @@ def save_pages(source_id: str, batch: PageBatch) -> Dict[str, Any]:
     return {"pages_done": pages_done}
 
 
+def assign_lessons(source: Dict[str, Any], parsed: Dict[str, Any]) -> None:
+    """Puts question-paper questions under the textbook lesson whose text they match best."""
+    database = get_database()
+    lessons = []
+    textbooks = database["sources"].find(
+        {**subject_filter(source["board"], source["subject"], source["language"]), "source_type": "textbook"},
+        {"_id": 0, "source_id": 1},
+    )
+    for textbook in textbooks:
+        questions = list(
+            database["questions"].find(
+                {"source_id": textbook["source_id"]},
+                {"_id": 0, "lesson_number": 1, "lesson_title": 1, "page": 1, "seq": 1, "text": 1},
+            )
+        )
+        pages = {
+            page["page"]: page["text"]
+            for page in database["source_pages"].find({"source_id": textbook["source_id"]}, {"_id": 0, "page": 1, "text": 1})
+        }
+        lessons.extend(lesson_texts(questions, pages))
+    matcher = LessonMatcher(lessons) if lessons else None
+    for item in parsed["questions"]:
+        if item["lesson_number"]:
+            continue
+        found = matcher.match(item["text"]) if matcher else None
+        if found:
+            item["lesson_number"], item["lesson_title"] = found
+        else:
+            item["lesson_title"] = "Lesson not identified"
+
+
 def build_question_records(source: Dict[str, Any], parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
     created_at = now()
     records = []
@@ -268,6 +300,7 @@ def build_question_records(source: Dict[str, Any], parsed: Dict[str, Any]) -> Li
                 "text": item["text"],
                 "text_key": bank.text_key(item["text"]),
                 "page": item["page"],
+                "needs_figure": bool(item.get("needs_figure")),
                 "seq": item["page"] * 1000 + index,
                 "created_at": created_at,
             }
@@ -291,6 +324,11 @@ def complete_source(source_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="No page text was received for this upload.")
 
     parsed = parse_document(pages, source["source_type"], source["language"])
+    if source["source_type"] == "question_paper":
+        try:
+            assign_lessons(source, parsed)
+        except PyMongoError as error:
+            raise HTTPException(status_code=503, detail="Textbook lessons could not be loaded.") from error
     questions = build_question_records(source, parsed)
     patterns = [
         {
@@ -303,6 +341,8 @@ def complete_source(source_id: str) -> Dict[str, Any]:
             "language": source["language"],
             "created_at": now(),
             **paper,
+            # An uploaded paper without its own heading is named after its file.
+            "title": paper["title"] if paper["title"] != "Question paper" else Path(source["file_name"]).stem,
         }
         for paper in parsed["model_papers"]
     ]
@@ -379,8 +419,10 @@ def subject_question_bank(board: Board, subject: str, language: Language) -> Dic
         "board": board,
         "subject": subject,
         "language": language,
-        "counts": bank.difficulty_counts(questions),
-        "total": len(questions),
+        # Papers can't print a textbook figure, so questions that need one are not counted as available.
+        "counts": bank.difficulty_counts(bank.for_papers(questions)),
+        "total": len(bank.for_papers(questions)),
+        "needs_figure": len(questions) - len(bank.for_papers(questions)),
         "model_paper": {"title": pattern["title"], "source_name": pattern["source_name"]} if pattern else None,
         "lessons": bank.group_by_lesson(questions),
     }
@@ -457,7 +499,7 @@ def create_paper(request: PaperCreate) -> Dict[str, Any]:
             detail=f"No {request.board} {request.subject} questions are saved in this language yet. Upload a textbook or guide first.",
         )
     try:
-        selected = bank.select_questions(questions, wanted)
+        selected = bank.select_questions(bank.for_papers(questions), wanted)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 

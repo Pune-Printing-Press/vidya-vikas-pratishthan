@@ -14,14 +14,18 @@ folder on Vercel, configured by one `.env` file.
    - **Textbook**: the exercise questions after every lesson ("Exercise" / "स्वाध्याय").
    - **Guide**: textbook questions and the guide's own questions ("Additional
      questions" / "अतिरिक्त प्रश्न"), plus the layout of any model question paper.
-   - **Question paper**: a model or past paper, used as the paper pattern.
+   - **Question paper**: a model or previous year paper. Its layout becomes the paper pattern, and
+     its questions are added to the bank as PYQs, each under the textbook lesson it matches best
+     (upload the subject's textbook first).
 
    The browser reads the PDF's text with pdf.js. Scanned pages, and Marathi pages
    in old non-Unicode fonts, are read with OCR (tesseract.js, which downloads its
    English/Marathi data on first use). Only the text is sent to the server, so any
    PDF size works. The server then finds lessons, questions, marks and model-paper
    sections with rules, and estimates each question's difficulty.
-2. **Question bank.** View questions lesson by lesson, for one upload or a whole
+2. **Question bank.** Filter by source (Textbook, Navneet guide, PYQs) and download each as its own
+   lesson-wise PDF. Map and graph questions are tagged; those that need a figure printed in the
+   textbook are kept in the bank but not used in papers. View questions lesson by lesson, for one upload or a whole
    subject, and download them as a PDF. Correct a question's difficulty, fix its
    text, or delete it in place.
 3. **Create question paper.** Choose the board, then the subject, then the total number of

@@ -149,7 +149,14 @@ function CreatePaper({ navigate }) {
 
         <Step disabled={!board || !subject} number="3" title="How many questions, and what share of each level?">
           <div className="grid gap-4 sm:grid-cols-4">
-            <Field hint={available ? `${stats.data.total} in the bank` : undefined} label="Total questions">
+            <Field
+              hint={
+                available
+                  ? `${stats.data.total} usable${stats.data.needs_figure ? ` (${stats.data.needs_figure} need a textbook figure)` : ""}`
+                  : undefined
+              }
+              label="Total questions"
+            >
               <input
                 className={inputClass}
                 inputMode="numeric"

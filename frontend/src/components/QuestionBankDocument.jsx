@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../lib/api.js";
-import { BOARDS, DIFFICULTIES, LANGUAGES, label } from "../lib/constants.js";
+import { BANK_PARTS, BOARDS, DIFFICULTIES, LANGUAGES, label } from "../lib/constants.js";
 
 function QuestionEditor({ question, onChanged }) {
   const [editing, setEditing] = useState(false);
@@ -67,6 +67,16 @@ function QuestionEditor({ question, onChanged }) {
               </option>
             ))}
           </select>
+          {(question.question_type === "map" || question.question_type === "graph") && (
+            <span className="rounded-full bg-sky-50 px-2 py-0.5 font-semibold text-sky-700 ring-1 ring-inset ring-sky-200">
+              {question.question_type === "map" ? "Map" : "Graph"}
+            </span>
+          )}
+          {question.needs_figure && (
+            <span className="text-slate-500" title="Papers can't print the textbook's figure, so this question is not used in papers.">
+              Needs the textbook figure · not used in papers
+            </span>
+          )}
           {question.marks > 0 && <span className="text-slate-500">{question.marks} marks</span>}
           {question.origin === "model_paper" && <span className="text-slate-500">From model paper</span>}
           {question.page && <span className="text-slate-400">PDF page {question.page}</span>}
@@ -102,8 +112,14 @@ function QuestionList({ questions, heading, onChanged }) {
   );
 }
 
-/** A printable, lesson-wise question bank. Pass `onChanged` to allow editing. */
-export default function QuestionBankDocument({ title, board, subject, language, lessons, showGuide, onChanged }) {
+/**
+ * A printable, lesson-wise question bank. `parts` picks which lists to show ("textbook", "guide",
+ * "pyq"); lessons with none of them are left out. Pass `onChanged` to allow editing.
+ */
+export default function QuestionBankDocument({ title, board, subject, language, lessons, parts = ["textbook", "guide", "pyq"], onChanged }) {
+  const shown = BANK_PARTS.filter((part) => parts.includes(part.id));
+  const visible = lessons.filter((lesson) => shown.some((part) => (lesson[part.id] || []).length));
+  const headed = shown.length > 1;
   return (
     <article className="print-area mx-auto max-w-3xl bg-white px-6 py-8 sm:px-10 print:max-w-none print:p-0" lang={language === "mr" ? "mr" : "en"}>
       <header className="border-b-2 border-slate-900 pb-4 text-center">
@@ -114,24 +130,20 @@ export default function QuestionBankDocument({ title, board, subject, language, 
         </p>
       </header>
 
-      {lessons.map((lesson) => (
+      {visible.map((lesson) => (
         <section className="mt-8" key={`${lesson.lesson_number}-${lesson.lesson_title}`}>
           <h2 className="break-after-avoid border-b border-slate-300 pb-1.5 text-lg font-bold text-slate-900">
             {lesson.lesson_number ? `${language === "mr" ? "पाठ" : "Lesson"} ${lesson.lesson_number}: ` : ""}
             {lesson.lesson_title}
           </h2>
-          <QuestionList
-            heading={showGuide && lesson.guide.length ? (language === "mr" ? "पाठ्यपुस्तकातील प्रश्न" : "Textbook questions") : ""}
-            onChanged={onChanged}
-            questions={lesson.textbook}
-          />
-          {showGuide && (
+          {shown.map((part) => (
             <QuestionList
-              heading={language === "mr" ? "मार्गदर्शकातील प्रश्न" : "Guide questions"}
+              heading={headed && (lesson[part.id] || []).length ? (language === "mr" ? part.headingMr : part.heading) : ""}
+              key={part.id}
               onChanged={onChanged}
-              questions={lesson.guide}
+              questions={lesson[part.id] || []}
             />
-          )}
+          ))}
         </section>
       ))}
     </article>

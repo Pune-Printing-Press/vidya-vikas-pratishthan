@@ -95,6 +95,59 @@ RE_EXERCISE_END = re.compile(
 RE_ANSWER_KEY = re.compile(r"^(?:answers?|answer\s+key|उत्तरसूची|उत्तरे)\s*[:.]?$", re.I)
 # Star marks on challenging questions (Balbharati's star prints as "ê" or "«" in the text layer).
 RE_STAR = re.compile(r"(?:^|(?<=\s))[ê«★☆✱]")
+# Map and graph tasks in a lesson's activity boxes ("Read the graph in fig 7.5 and answer the
+# following questions:", "Show the following in the outline map of India.").
+MAP_GRAPH_WORDS = r"(?:(?<!concept )(?<!mind )\bmaps?\b|\bgraphs?\b|pie[- ]?charts?|bar diagram|choropleth|नकाशा|आलेख)"
+RE_TASK_START = re.compile(
+    r"^(?:read|study|observe|look at|see|show|mark|locate|draw|prepare|construct|plot|use|with the help of|"
+    r"on the basis of|answer the (?:following )?questions|answer the following)\b",
+    re.I,
+)
+RE_TASK_TOPIC = re.compile(MAP_GRAPH_WORDS + r"|\bfig(?:ure)?\.?\s*:?\s*\d", re.I)
+# Headings of the boxes in a lesson ("Do you know ?", "Geographical explanation"): a task ends there.
+RE_BOX_HEADING = re.compile(
+    r"^(?:do you know|let[’']?s (?:learn|recall|think|remember|discuss)|let us find out|geographical explanation|"
+    r"use your brain power|try this|can you (?:tell|recall)|give it a try|remember this|always remember|"
+    r"think about it|find out|observe and discuss|you would like to know|it is interesting to know|"
+    r"make friends with maps|activity\b|ict tools|for more information)\s*[.!?:\-]*\s*$",
+    re.I,
+)
+RE_CAPTION = re.compile(r"^fig(?:ure)?\.?\s*:?\s*\d", re.I)
+# The question can't be answered without a printed figure: "in fig 7.5", "the following graph".
+RE_NEEDS_FIGURE = re.compile(
+    r"\bfig(?:ure)?\.?\s*:?\s*\d|\b(?:following|above|given|this|these|adjoining)\s+(?:maps?|graphs?|pie[- ]?charts?)\b"
+    r"|\b(?:read|study|observe)\s+(?:the\s+)?(?:maps?|graphs?)",
+    re.I,
+)
+RE_OUTLINE_MAP = re.compile(r"outline map", re.I)
+RE_MAP_BOX = re.compile(r"^make friends with maps\s*[!.]?\s*$", re.I)
+RE_TASK_LABEL = re.compile(r"^[A-Z][\w ]{1,30}:\s*")
+# A graph's axis labels read into the text: "100 % 90 % 80 % ..." or "12% 10% 8%".
+RE_AXIS_TICKS = re.compile(r"(?:\b\d{1,3}(?:\.\d+)?\s?%\s*){3,}")
+RE_MAP_WORD = re.compile(r"(?<!concept )(?<!mind )\bmaps?\b|choropleth|नकाशा", re.I)
+RE_GRAPH_WORD = re.compile(r"\bgraphs?\b|pie[- ]?charts?|bar diagram|आलेख", re.I)
+# A question inside an activity: a question word or an instruction ("Colour Brazil ... name them.").
+RE_TASK_SUB = re.compile(
+    r"^(?:what|why|how|when|where|which|who|whose|is|are|does|do|can|in which|out of|considering|according|"
+    r"name|show|mark|locate|draw|colour|color|shade|label|indicate|write|find|calculate|compare|tell|state|"
+    r"identify|classify|prepare|give|explain|describe|correlate|answer)\b",
+    re.I,
+)
+
+
+def needs_figure(question_type: str, text: str) -> bool:
+    """A map or graph question that refers to a figure printed in the book (papers can't show it)."""
+    if question_type not in ("map", "graph") and not re.search(MAP_GRAPH_WORDS, text[:300], re.I):
+        return False
+    if RE_OUTLINE_MAP.search(text) and not re.search(r"\bfig(?:ure)?\.?\s*:?\s*\d", text, re.I):
+        return False  # a blank outline map is handed out with the paper
+    return bool(RE_NEEDS_FIGURE.search(text))
+
+
+# A paper's page footer read into the last question on the page: "10th- Practice Exam (Geography) 10Q120-1A (P.T.O.)".
+RE_PAPER_FOOTER = re.compile(r"\s*(?:\S{0,6}\s*)?\b1?0\s*\w{0,2}\s*-?\s*(?:practice|preliminary|prelim|board)\s+exam\b.*$|\s*\(?\s*P\.?\s*T\.?\s*O\.?\s*\)?\s*$", re.I | re.S)
+
+
 RE_INSTRUCTIONS = re.compile(r"^(?:general\s+)?(?:instructions?|notes?|सूचना)\s*[:\-–]?\s*$", re.I)
 
 INSTRUCTION_WORDS = re.compile(
@@ -124,6 +177,8 @@ TYPE_RULES: List[Tuple[str, re.Pattern]] = [
     ("fill_in_the_blank", re.compile(r"fill in|blanks?|_{3,}|\.{6,}|रिकाम्या|गाळलेल्या", re.I)),
     ("match_the_following", re.compile(r"match the|match column|pairs|जोड्या", re.I)),
     ("one_word", re.compile(r"one word|name the|एका शब्दात|नावे लिहा", re.I)),
+    ("map", re.compile(r"(?<!concept )(?<!mind )\bmaps?\b|नकाशा|नकाशात", re.I)),
+    ("graph", re.compile(r"\bgraph(?:s|ically|ical)?\b|pie[- ]?charts?|bar diagram|histogram|frequency polygon|आलेख|स्तंभालेख", re.I)),
     ("long_answer", re.compile(r"in detail|describe|elaborate|discuss|essay|long answer|derive|prove|सविस्तर|वर्णन करा|सिद्ध करा|निबंध", re.I)),
     ("diagram", re.compile(r"\bdraw\b|diagram|figure|आकृती", re.I)),
     ("numerical", re.compile(r"\bsolve\b|calculate|compute|find the value|evaluate|simplify|सोडवा|किंमत काढा|गणिते", re.I)),
@@ -175,7 +230,8 @@ def split_marks(text: str) -> Tuple[str, int]:
 def classify(instruction: str, text: str) -> str:
     combined = f"{instruction} {text}"
     for name, pattern in TYPE_RULES:
-        if pattern.search(combined):
+        # A map or graph question says so near its start, not in a long passage read with it.
+        if pattern.search(combined[:300] if name in ("map", "graph") else combined):
             return name
     if re.search(r"\(\s*[a-d]\s*\).*\(\s*[a-d]\s*\)", text, re.I | re.S):
         return "mcq"
@@ -253,6 +309,8 @@ class DocumentParser:
         self.done = False
         self.pending_star = False
         self.last_top = 0
+        self.task: Optional[Dict[str, Any]] = None  # a map/graph activity being read
+        self.paper_started = False  # a question paper's Q.1 has been reached
         if source_type == "question_paper":
             self._open_region("Question paper")
 
@@ -388,10 +446,17 @@ class DocumentParser:
         starred, self.pending_star = self.pending_star, False
         return Item(text, page, starred=starred)
 
-    def emit(self, text: str, page: int, marks: int, instruction: str, strict: bool, starred: bool = False) -> None:
-        text = RE_INLINE_ANSWER.sub("", text)
+    def emit(
+        self, text: str, page: int, marks: int, instruction: str, strict: bool, starred: bool = False, activity: bool = False
+    ) -> None:
+        text = RE_PAPER_FOOTER.sub("", RE_INLINE_ANSWER.sub("", text))
         starred = starred or bool(RE_STAR.search(text))  # textbooks star-mark challenging questions
-        text = RE_FIGURE_REF.sub("", RE_STAR.sub(" ", text))
+        figure = needs_figure(classify(instruction, text), f"{instruction} {text}")
+        text = RE_STAR.sub(" ", text)
+        if classify(instruction, text) == "graph":
+            text = RE_AXIS_TICKS.sub(" ", text)
+        if not figure:
+            text = RE_FIGURE_REF.sub("", text)  # keep "fig 7.5" where the reader must look at the figure
         text = re.sub(r"[ \t]{2,}", " ", text).strip(" :-–")
         # Figure labels left after the last sentence: "... find BQ. D C M" -> "... find BQ."
         text = re.sub(r"([.?])(?:\s+(?:[A-Z]|\d+(?:\.\d+)?°?))+$", r"\1", text)
@@ -412,7 +477,11 @@ class DocumentParser:
             "marks": marks,
             "difficulty": "hard" if starred else estimate_difficulty(question_type, text, marks),
             "page": page,
+            "needs_figure": figure,
         }
+        if activity:
+            self.questions.append(record)
+            return
         if self.source_type == "textbook" and not self.in_exercise and self.region is None:
             if is_question_like(text):
                 self.candidates.append(record)
@@ -426,6 +495,11 @@ class DocumentParser:
         if group is None:
             return
         head_text, head_marks = split_marks(group.head.joined())
+        if not head_marks and self.region is not None and group.q_prefixed:
+            # Papers print a question's marks as a bare number at the end: "Q.1. Match the following. 4"
+            bare = re.match(rf"^(.*?\S)\s+({NUM})$", head_text)
+            if bare and to_int(bare.group(2)) <= 20:
+                head_text, head_marks = bare.group(1), to_int(bare.group(2))
         strict = self.source_type == "guide" and self.origin == "guide" and self.region is None
         if len(group.subs) >= 2 and classify(head_text, "") == "match_the_following":
             # A "match the columns" exercise is one question: its rows are not questions of their own.
@@ -504,6 +578,10 @@ class DocumentParser:
         top = RE_TOP_NUM.match(line)
         group = self.group
 
+        if self.source_type == "question_paper" and not self.paper_started:
+            if not (q_head or section_head):
+                return True  # the paper's instructions above Q.1 are not questions
+            self.paper_started = True
         if q_head or section_head:
             self.close_group()
             rest = (q_head or section_head).group(2)
@@ -576,6 +654,108 @@ class DocumentParser:
         target = group.subs[-1] if group.subs else group.head
         target.text[-1] = f"{target.text[-1]} {line}".strip()
         return True
+
+
+    # ----------------------------------------------------------------- map / graph activities
+
+    def start_task(self, line: str, next_line: str, page: int) -> bool:
+        """Opens a map or graph activity from a lesson's boxes (outside the exercise)."""
+        if self.source_type != "textbook" or self.in_exercise or self.region is not None or not self.lesson_seen:
+            return False
+        if RE_MAP_BOX.match(line):
+            # "Make friends with maps !": the questions below it are about the map printed there.
+            self.close_group()
+            self.task = self.new_task([], page, kind="map")
+            return True
+        core = RE_TASK_LABEL.sub("", line)  # "Brazil Transport : Study the transport map ..."
+        if not RE_TASK_START.match(core) or not RE_TASK_TOPIC.search(f"{line} {next_line}"):
+            return False
+        self.close_group()
+        self.task = self.new_task([line], page)
+        return True
+
+    @staticmethod
+    def new_task(prompt: List[str], page: int, kind: str = "") -> Dict[str, Any]:
+        return {
+            "prompt": prompt,
+            "page": page,
+            "done": not prompt or bool(re.search(r"[:.?]$", prompt[0])),
+            "kind": kind,
+            "captions": [],
+            "items": [],
+            "subs": [],
+            "buffer": [],
+        }
+
+    def handle_task_line(self, line: str) -> bool:
+        """Reads one line of the open activity. False: the activity ended, read the line normally."""
+        task = self.task
+        if task["kind"] and not (task["prompt"] or task["subs"] or task["buffer"]):
+            if RE_TASK_START.match(RE_TASK_LABEL.sub("", line)):
+                self.task = None  # the box has its own instruction: start from it
+                return False
+        if RE_BOX_HEADING.match(line) or RE_EXERCISE.match(line) or RE_Q_HEAD.match(line):
+            self.finish_task()
+            return False
+        if RE_CAPTION.match(line):
+            task["captions"].append(line)
+            return True
+        if not task["done"]:
+            task["prompt"].append(line)
+            task["done"] = bool(re.search(r"[:.?]$", line))
+            if len(" ".join(task["prompt"])) > 400:
+                self.task = None  # not an activity after all
+            return True
+        task["buffer"].append(line)
+        sentence = " ".join(task["buffer"])
+        words = sentence.split()
+        capitalised = sum(w[:1].isupper() or w.startswith("(") for w in words)
+        if (
+            len(task["buffer"]) == 1
+            and not re.search(r"[.?!:]$", sentence)
+            and len(words) <= 6
+            and capitalised >= 0.6 * len(words)
+            and not RE_TASK_SUB.match(sentence)
+        ):
+            task["buffer"] = []
+            if not task["subs"]:
+                task["items"].append(sentence)  # places or animals to show on the map
+            return True
+        if sentence.endswith("?") or (re.search(r"[.:]$", sentence) and RE_TASK_SUB.match(sentence)):
+            task["buffer"] = []
+            if not re.match(r"^answer the (?:following )?questions", sentence, re.I):
+                task["subs"].append(sentence.rstrip(":"))
+            if len(task["subs"]) >= 8:
+                self.finish_task()
+            return True
+        if re.search(r"[.!]$", sentence) or len(sentence) > 250:
+            self.finish_task()  # lesson prose: the activity is over
+        return True
+
+    def finish_task(self) -> None:
+        task, self.task = self.task, None
+        if not task:
+            return
+        prompt = " ".join(task["prompt"]).strip() or "Study the map and answer the following questions"
+        topic = " ".join([prompt, *task["captions"], *task["subs"]])
+        kinds = (("map", RE_MAP_WORD), ("graph", RE_GRAPH_WORD))
+        kind = next((name for name, pattern in kinds if pattern.search(prompt)), None) or next(
+            (name for name, pattern in kinds if pattern.search(topic)), None
+        )
+        standalone = re.match(r"^(?:show|mark|locate|draw|prepare|construct|plot)\b", prompt, re.I)
+        if not kind or not (task["subs"] or standalone):
+            return
+        text = RE_AXIS_TICKS.sub(" ", prompt).rstrip(" :")
+        if task["items"]:
+            text = f"{text}: {', '.join(task['items'])}"
+        if task["subs"]:
+            text += "\n" + "\n".join(f"({index}) {sub}" for index, sub in enumerate(task["subs"], 1))
+        before = len(self.questions)
+        self.emit(text, task["page"], 0, "", strict=False, activity=True)
+        if len(self.questions) > before:
+            record = self.questions[-1]
+            record["question_type"] = kind  # from the whole activity: "on the basis of figure 9.1"
+            record["needs_figure"] = not task["prompt"] or needs_figure(kind, " ".join([text, *task["captions"]]))
 
     # ----------------------------------------------------------------- main loop
 
@@ -667,13 +847,13 @@ class DocumentParser:
         return parts
 
     def parse(self, pages: List[Tuple[int, str]]) -> Dict[str, Any]:
-        toc_pages = self.read_toc(pages)
+        toc_pages = self.read_toc(pages) if self.source_type != "question_paper" else set()
         for page, text in pages:
             if page in toc_pages or self.done:
                 continue
             position = 0
             lines = [part for raw in text.splitlines() for part in self.split_inline_items(clean(raw))]
-            for line in lines:
+            for index, line in enumerate(lines):
                 if self.done:
                     break
                 if not line or RE_PAGE_NUMBER.match(line):
@@ -689,12 +869,18 @@ class DocumentParser:
                 position += 1
                 lesson = self.lesson_start(line, position) if self.source_type != "question_paper" else None
                 if lesson:
+                    self.finish_task()
                     self.begin_lesson(*lesson)
+                    continue
+                if self.task and self.handle_task_line(line):
+                    continue
+                if self.start_task(line, lines[index + 1] if index + 1 < len(lines) else "", page):
                     continue
                 if self.handle_heading(line) or self.handle_region_meta(line):
                     continue
                 if self.collecting():
                     self.handle_item_line(line, page)
+        self.finish_task()
         self.close_group()
         self.finish_lesson()
         return {
