@@ -153,13 +153,26 @@ export default function QuestionBankDocument({
           <div className="flex items-end justify-between gap-3 border-b border-slate-300 pb-1.5">
             <h2 className="break-after-avoid text-lg font-bold text-slate-900">{lessonName(lesson, language)}</h2>
             {onDownloadLesson && (
-              <button
-                className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-brand ring-1 ring-inset ring-slate-300 hover:bg-blue-50 print:hidden"
-                onClick={() => onDownloadLesson(lesson)}
-                type="button"
-              >
-                Download PDF
-              </button>
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 text-xs print:hidden">
+                <span className="font-semibold text-slate-500">PDF:</span>
+                {[{ id: "all", label: "All" }, ...BANK_PARTS]
+                  .filter((part) =>
+                    part.id === "all"
+                      ? BANK_PARTS.filter((item) => (lesson[item.id] || []).length).length > 1
+                      : (lesson[part.id] || []).length,
+                  )
+                  .map((part) => (
+                    <button
+                      className="rounded-md px-2 py-1 font-semibold text-brand ring-1 ring-inset ring-slate-300 hover:bg-blue-50"
+                      key={part.id}
+                      onClick={() => onDownloadLesson(lesson, part.id)}
+                      title={`Download ${part.id === "all" ? "all questions" : part.label + " questions"} of this lesson as a PDF`}
+                      type="button"
+                    >
+                      {part.label}
+                    </button>
+                  ))}
+              </div>
             )}
           </div>
           {shown.map((part) => (

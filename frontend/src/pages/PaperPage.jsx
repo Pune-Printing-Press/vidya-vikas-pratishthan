@@ -1,5 +1,5 @@
-import { useState } from "react";
-import PaperDocument from "../components/PaperDocument.jsx";
+import { useEffect, useRef, useState } from "react";
+import PaperDocument, { AnswerKeyDocument } from "../components/PaperDocument.jsx";
 import { Alert, Button, Card, EmptyState, Field, Segmented, inputClass } from "../components/ui.jsx";
 import { api, withQuery } from "../lib/api.js";
 import { BOARDS, DIFFICULTIES, LANGUAGES, label } from "../lib/constants.js";
@@ -19,18 +19,33 @@ function Step({ number, title, children, disabled }) {
   );
 }
 
-// Medium of the school: Semi-English schools teach Maths and Science from the English books and the
-// other subjects from the Marathi books.
+// Marathi / Semi-English schools get each paper in English and Marathi: the questions (and the
+// Navneet answers) come from the English books and the paper page adds the Marathi translation.
 const MEDIUMS = [
   { id: "en", label: "English" },
-  { id: "mr", label: "Marathi" },
-  { id: "semi", label: "Semi-English" },
+  { id: "mr", label: "Marathi / Semi" },
 ];
 const DEFAULT_MARKS = { easy: 1, medium: 2, hard: 4 };
+const SUBJECT_MR = {
+  English: "इंग्रजी",
+  Geography: "भूगोल",
+  "History and Political Science": "इतिहास व राज्यशास्त्र",
+  "Mathematics Part 1": "गणित भाग १",
+  "Mathematics Part 2": "गणित भाग २",
+  "Science and Technology Part 1": "विज्ञान व तंत्रज्ञान भाग १",
+  "Science and Technology Part 2": "विज्ञान व तंत्रज्ञान भाग २",
+  Marathi: "मराठी",
+  "Marathi (L.L)": "मराठी (द्वितीय/तृतीय भाषा)",
+  Hindi: "हिंदी",
+};
 
+function subjectName(subject, medium) {
+  return medium === "mr" && SUBJECT_MR[subject] ? `${SUBJECT_MR[subject]} (${subject})` : subject;
+}
+
+// The Marathi language papers come from the Marathi books; every other paper from the English ones.
 function bankLanguage(medium, subject) {
-  if (medium !== "semi") return medium;
-  return /math|science|ganit|गणित|विज्ञान/i.test(subject) ? "en" : "mr";
+  return medium === "mr" && /marathi|मराठी/i.test(subject) ? "mr" : "en";
 }
 
 function lessonQuestions(lesson) {
@@ -53,6 +68,7 @@ function CreatePaper({ navigate }) {
   const [error, setError] = useState("");
   const subjects = useSubjects(board || "SSC");
   const language = bankLanguage(medium, subject);
+  const bilingual = medium === "mr" && language === "en";
   const stats = useLoad(
     () => (board && subject ? api(withQuery("/question-bank", { board, subject, language })) : Promise.resolve(null)),
     [board, subject, language],
@@ -68,7 +84,7 @@ function CreatePaper({ navigate }) {
   const percentTotal = DIFFICULTIES.reduce((sum, d) => sum + (Number(percent[d.id]) || 0), 0);
   const lessonsReady = fullPortion || chosenLessons.length > 0;
   const enough = !spec || availableMarks >= spec.marks;
-  const ready = board && subject && spec && lessonsReady && percentTotal === 100 && enough;
+  const ready = board && subject && spec && lessonsReady && percentTotal === 100 && enough && title.trim();
 
   function chooseBoard(id) {
     setBoard(id);
@@ -96,6 +112,7 @@ function CreatePaper({ navigate }) {
     if (!spec) return setError("Choose the paper type.");
     if (!lessonsReady) return setError("Choose the lessons this paper covers.");
     if (percentTotal !== 100) return setError(`The percentages add up to ${percentTotal}%. Make them add up to 100%.`);
+    if (!title.trim()) return setError("Enter the paper title.");
     setBusy(true);
     try {
       const paper = await api("/papers", {
@@ -111,6 +128,7 @@ function CreatePaper({ navigate }) {
           hard: Number(percent.hard) || 0,
           title,
           medium_label: label(MEDIUMS, medium),
+          bilingual,
         },
       });
       navigate(`paper/${paper.paper_id}`, { note: paper.note });
@@ -142,32 +160,34 @@ function CreatePaper({ navigate }) {
           </div>
         </Step>
 
-        <Step disabled={!board} number="2" title="Choose the subject">
-          {board && !subjects.length ? (
-            <EmptyState title={`No ${board} subjects yet`}>Upload a textbook or guide for this board first.</EmptyState>
-          ) : (
-            <Field label="Subject">
-              <select className={inputClass} onChange={(e) => chooseSubject(e.target.value)} required value={subject}>
-                <option value="">Select a subject</option>
-                {subjects.map((item) => (
-                  <option key={item}>{item}</option>
-                ))}
-              </select>
-            </Field>
-          )}
-        </Step>
-
-        <Step disabled={!board || !subject} number="3" title="Choose the medium">
+        <Step disabled={!board} number="2" title="Choose the medium">
           <Field
             hint={
-              medium === "semi"
-                ? `Semi-English: Maths and Science in English, other subjects in Marathi (${label(LANGUAGES, language)} questions for ${subject || "this subject"}).`
-                : "Questions are taken from the books of this medium."
+              medium === "mr"
+                ? "Marathi and Semi-English: the paper is made in English and Marathi (the same questions in both)."
+                : "The paper is made in English."
             }
             label="Medium"
           >
             <Segmented name="Medium" onChange={chooseMedium} options={MEDIUMS} value={medium} />
           </Field>
+        </Step>
+
+        <Step disabled={!board} number="3" title="Choose the subject">
+          {board && !subjects.length ? (
+            <EmptyState title={`No ${board} subjects yet`}>Upload a textbook or guide for this board first.</EmptyState>
+          ) : (
+            <Field label={medium === "mr" ? "विषय (Subject)" : "Subject"}>
+              <select className={inputClass} onChange={(e) => chooseSubject(e.target.value)} required value={subject}>
+                <option value="">{medium === "mr" ? "विषय निवडा (Select a subject)" : "Select a subject"}</option>
+                {subjects.map((item) => (
+                  <option key={item} value={item}>
+                    {subjectName(item, medium)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           {stats.data && (
             <p className="mt-3 text-sm text-slate-500">
               {stats.data.total
@@ -285,12 +305,13 @@ function CreatePaper({ navigate }) {
             </p>
           )}
           <div className="mt-4">
-            <Field label="Paper title (optional)">
+            <Field label="Paper title">
               <input
                 className={inputClass}
                 maxLength={120}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder={board && subject ? `${board} ${subject} Question Paper` : ""}
+                placeholder={board && subject ? `e.g. ${board} ${subject} ${spec ? spec.label : "Question Paper"}` : ""}
+                required
                 value={title}
               />
             </Field>
@@ -312,8 +333,17 @@ function ViewPaper({ paperId, navigate, note }) {
   const { data, error, loading, reload } = useLoad(() => api(`/papers/${paperId}`), [paperId]);
   const [view, setView] = useState(null);
   const [showDifficulty, setShowDifficulty] = useState(false);
+  const [doc, setDoc] = useState("paper"); // "paper" or "answers": what is shown and downloaded
   const [translating, setTranslating] = useState("");
   const [translateError, setTranslateError] = useState("");
+  const autoStarted = useRef(false);
+
+  // A Marathi / Semi paper is wanted in both languages: make the Marathi version right away.
+  useEffect(() => {
+    if (!data?.bilingual || data.translations?.mr || autoStarted.current || !translatorSupported()) return;
+    autoStarted.current = true;
+    translate();
+  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loading && !data) return <p className="text-sm text-slate-500">Loading question paper…</p>;
   if (error) return <Alert>{error}</Alert>;
@@ -348,6 +378,15 @@ function ViewPaper({ paperId, navigate, note }) {
           <Button onClick={() => navigate("paper")} variant="secondary">
             New paper
           </Button>
+          <Segmented
+            name="Show"
+            onChange={setDoc}
+            options={[
+              { id: "paper", label: "Question paper" },
+              { id: "answers", label: "Answer key" },
+            ]}
+            value={doc}
+          />
           {hasMarathi && paper.language === "en" && (
             <Segmented
               name="Show paper in"
@@ -375,12 +414,23 @@ function ViewPaper({ paperId, navigate, note }) {
               {translating || "Translate to Marathi"}
             </Button>
           )}
-          <Button onClick={() => printDocument(`${content.title}${shown === "mr" ? " (Marathi)" : ""}`)}>
-            Download PDF
+          <Button
+            onClick={() =>
+              printDocument(`${content.title}${shown === "mr" ? " (Marathi)" : ""}${doc === "answers" ? " - Answer key" : ""}`)
+            }
+          >
+            {doc === "answers" ? "Download answer key" : "Download PDF"}
           </Button>
         </div>
       </div>
       {note && <Alert tone="info">{note}</Alert>}
+      {paper.bilingual && (
+        <p className="text-sm text-slate-600 print:hidden">
+          {hasMarathi
+            ? "Marathi / Semi paper: switch between English and मराठी above; each downloads as its own PDF, with its answer key."
+            : "Marathi / Semi paper: the Marathi version is being made from the English paper…"}
+        </p>
+      )}
       <Alert>{translateError}</Alert>
       {!hasMarathi && !translatorSupported() && !translateError && (
         <p className="text-xs text-slate-500 print:hidden">{TRANSLATOR_HELP}</p>
@@ -395,7 +445,11 @@ function ViewPaper({ paperId, navigate, note }) {
         {paper.pattern && ` · layout from “${paper.pattern.title}”`}
       </p>
       <div className="rounded-xl border border-slate-200 shadow-sm print:border-0 print:shadow-none">
-        <PaperDocument content={content} language={shown} paper={paper} showDifficulty={showDifficulty} />
+        {doc === "answers" ? (
+          <AnswerKeyDocument content={content} language={shown} paper={paper} />
+        ) : (
+          <PaperDocument content={content} language={shown} paper={paper} showDifficulty={showDifficulty} />
+        )}
       </div>
     </div>
   );

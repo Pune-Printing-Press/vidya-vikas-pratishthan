@@ -13,6 +13,31 @@ function countQuestions(lessons, parts = ALL_PARTS) {
   return lessons.reduce((sum, lesson) => sum + parts.reduce((n, part) => n + (lesson[part] || []).length, 0), 0);
 }
 
+/** A row of tabs (scrolls sideways when there are many lessons). */
+function Tabs({ label, tabs, value, onChange, small }) {
+  return (
+    <div>
+      <p className="mb-1 text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">{label}</p>
+      <div aria-label={label} className="flex gap-1 overflow-x-auto border-b border-slate-200" role="tablist">
+        {tabs.map((tab) => (
+          <button
+            aria-selected={value === tab.id}
+            className={`shrink-0 whitespace-nowrap border-b-2 px-3 font-semibold transition-colors ${small ? "py-1.5 text-xs" : "py-2 text-sm"} ${
+              value === tab.id ? "border-brand text-brand" : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+            key={tab.id}
+            onClick={() => onChange(tab.id)}
+            role="tab"
+            type="button"
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function SourceBank({ sourceId, navigate }) {
   const { data, error, loading, reload } = useLoad(() => api(`/sources/${sourceId}/question-bank`), [sourceId]);
   if (loading && !data) return <p className="text-sm text-slate-500">Loading question bank…</p>;
@@ -67,7 +92,7 @@ function SubjectBank() {
   const [language, setLanguage] = useState("en");
   const [part, setPart] = useState("all");
   const [lessonFilter, setLessonFilter] = useState("all");
-  const [printing, setPrinting] = useState(null); // one lesson being saved as its own PDF
+  const [printing, setPrinting] = useState(null); // {lesson, part}: one lesson being saved as its own PDF
   const subjects = useSubjects(board);
   const chosen = subject && subjects.includes(subject) ? subject : subjects[0] || "";
   const { data, error, loading, reload } = useLoad(
@@ -75,19 +100,21 @@ function SubjectBank() {
     [board, chosen, language],
   );
 
-  const parts = part === "all" ? ALL_PARTS : [part];
-  const partInfo = BANK_PARTS.find((item) => item.id === part);
+  const activePart = printing ? printing.part : part; // a lesson's own PDF button picks its source
+  const parts = activePart === "all" ? ALL_PARTS : [activePart];
+  const partInfo = BANK_PARTS.find((item) => item.id === activePart);
   const allLessons = data?.lessons || [];
   const withParts = allLessons.filter((lesson) => countQuestions([lesson], parts));
-  const single = printing || allLessons.find((lesson) => lessonId(lesson) === lessonFilter);
+  const single = printing?.lesson || allLessons.find((lesson) => lessonId(lesson) === lessonFilter);
   const lessons = single ? [single] : withParts;
   const shownCount = countQuestions(lessons, parts);
   const kind = partInfo ? partInfo.title : "Question Bank";
   const title = single ? `${chosen} – ${lessonName(single, language)} – ${kind}` : `${chosen} – ${kind}`;
 
-  function downloadLesson(lesson) {
-    const name = `${chosen} – ${lessonName(lesson, language)} – ${kind}`;
-    flushSync(() => setPrinting(lesson)); // show only this lesson while the print dialog is open
+  function downloadLesson(lesson, partId) {
+    const info = BANK_PARTS.find((item) => item.id === partId);
+    const name = `${chosen} – ${lessonName(lesson, language)} – ${info ? info.title : "Question Bank"}`;
+    flushSync(() => setPrinting({ lesson, part: partId })); // show only this lesson while the print dialog is open
     printDocument(`${board} ${name}`);
     setPrinting(null);
   }
@@ -116,20 +143,32 @@ function SubjectBank() {
           </Field>
         </div>
         {data && (
-          <div className="mt-4 grid gap-4 lg:grid-cols-[auto_minmax(0,1fr)] lg:items-end">
-            <Field label="Questions from">
-              <Segmented name="Questions from" onChange={setPart} options={filterOptions} value={part} />
-            </Field>
-            <Field hint="Each lesson also has its own Download PDF button." label="Lesson">
-              <select className={inputClass} onChange={(e) => setLessonFilter(e.target.value)} value={lessonFilter}>
-                <option value="all">All lessons ({withParts.length})</option>
-                {withParts.map((lesson) => (
-                  <option key={lessonId(lesson)} value={lessonId(lesson)}>
-                    {lessonName(lesson, language)} ({countQuestions([lesson], parts)})
-                  </option>
-                ))}
-              </select>
-            </Field>
+          <div className="mt-5 space-y-3">
+            <Tabs
+              label="Questions from"
+              onChange={(id) => {
+                setPart(id);
+                setLessonFilter("all");
+              }}
+              tabs={filterOptions}
+              value={part}
+            />
+            <Tabs
+              label="Lesson"
+              onChange={setLessonFilter}
+              small
+              tabs={[
+                { id: "all", label: `All lessons (${withParts.length})` },
+                ...withParts.map((lesson) => ({
+                  id: lessonId(lesson),
+                  label: `${lesson.lesson_number ? `${lesson.lesson_number}. ` : ""}${lesson.lesson_title} (${countQuestions([lesson], parts)})`,
+                })),
+              ]}
+              value={lessonFilter}
+            />
+            <p className="text-xs text-slate-500">
+              Download PDF saves the tab shown; each lesson also has PDF buttons for its textbook, Navneet and PYQ questions.
+            </p>
           </div>
         )}
       </Card>

@@ -29,15 +29,20 @@ folder on Vercel, configured by one `.env` file.
    textbook are kept in the bank but not used in papers. View questions lesson by lesson, for one upload or a whole
    subject, and download them as a PDF. Correct a question's difficulty, fix its
    text, or delete it in place.
-3. **Create question paper.** Choose the board, subject, medium (English, Marathi or Semi-English:
-   Maths and Science in English, other subjects in Marathi) and paper type. The type sets the marks
-   and time: class tests and unit tests 1 and 2 are 20 marks (40 for language subjects such as
-   English, Marathi and Hindi), midterms and full-portion tests 40 marks (80 for languages); 20 marks
-   take 1 hour, 40 marks 2 hours and 80 marks 3 hours. For any test but the full portion, tick the
-   lessons it covers. Then set the share of the marks for easy, medium and difficult questions (it
-   must add up to 100). Questions are picked at random until they add up to the marks.
-   If a model question paper was uploaded for the subject, questions are placed in
-   its sections by question type. Otherwise they are grouped by difficulty.
+3. **Create question paper.** Choose the board, the medium (English, or Marathi / Semi), the subject
+   (shown with its Marathi name for Marathi / Semi) and the paper type. The type sets the marks and
+   time: class tests and unit tests 1 and 2 are 20 marks (40 for language subjects such as English,
+   Marathi and Hindi), midterms and full-portion tests 40 marks (80 for languages); 20 marks take
+   1 hour, 40 marks 2 hours and 80 marks 3 hours. For any test but the full portion, tick the lessons
+   it covers. Then set the share of the marks for easy, medium and difficult questions (adding up to
+   100) and the paper title. Questions are picked at random until they add up to the marks, with
+   questions the Navneet guide answers first. If a model question paper was uploaded for the subject,
+   questions are placed in its sections by question type; otherwise they are grouped by difficulty.
+   - **Answer key**: every paper has one ("Answer key" on the paper page), with the answers printed
+     in the subject's Navneet guide: a guide question's own answer, or that of the matching guide
+     question for textbook and previous-year questions.
+   - **Marathi / Semi**: the paper is made from the English books and translated to Marathi on the
+     paper page (same questions in both); each language and its answer key download separately.
 4. **Translate to Marathi.** English papers are translated with the translator
    built into Google Chrome 138+ or Microsoft Edge on a computer. It runs on the
    device and is free. The translation is saved and can be opened in any browser.

@@ -69,3 +69,24 @@ class PaperTypeTests(unittest.TestCase):
             self.assertEqual(len({q["question_id"] for q in chosen}), len(chosen))
         with self.assertRaises(ValueError):
             select_by_marks(questions[:3], 40, {"easy": 100, "medium": 0, "hard": 0})
+
+
+class PageLessonTests(unittest.TestCase):
+    def test_pages_follow_lesson_order(self):
+        matcher = LessonMatcher(
+            [
+                ("1", "Climate", "rainfall monsoon temperature climate winds"),
+                ("2", "Population", "population density census literacy sex ratio"),
+                ("3", "Tourism", "tourism transport roads railways airports"),
+            ]
+        )
+        pages = [
+            (1, "monsoon rainfall in india"),
+            (2, "temperature and winds"),
+            (3, "population census literacy"),
+            (4, "rainfall"),  # a stray word: still in lesson 2, lessons do not go back
+            (5, "density sex ratio"),
+            (6, "railways roads airports tourism"),
+        ]
+        mapping = matcher.page_lessons(pages)
+        self.assertEqual([mapping[p][0] for p, _ in pages], ["1", "1", "2", "2", "2", "3"])

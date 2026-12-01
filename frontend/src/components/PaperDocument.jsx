@@ -87,3 +87,59 @@ export default function PaperDocument({ paper, content, language, showDifficulty
     </article>
   );
 }
+
+const KEY_TEXT = {
+  en: { key: "Answer key", source: "Answers from the Navneet guide", missing: "Answer not found in the Navneet guide." },
+  mr: { key: "उत्तरसूची", source: "उत्तरे नवनीत मार्गदर्शकातून", missing: "नवनीत मार्गदर्शकात उत्तर सापडले नाही." },
+};
+
+/** The paper's answer key, numbered like the paper. Answers come from the Navneet guide. */
+export function AnswerKeyDocument({ paper, content, language }) {
+  const t = TEXT[language] || TEXT.en;
+  const k = KEY_TEXT[language] || KEY_TEXT.en;
+  // The answers of the version shown; a translation made before answers were translated falls back to the original.
+  const original = new Map(paper.sections.flatMap((section) => section.questions.map((q) => [q.id, q.answer])));
+  let number = 0;
+  return (
+    <article className="print-area mx-auto max-w-3xl bg-white px-6 py-8 sm:px-10 print:max-w-none print:p-0" lang={language}>
+      <header className="border-b-2 border-slate-900 pb-3 text-center">
+        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
+          {paper.board} · {paper.subject}
+        </p>
+        <h1 className="mt-2 text-2xl font-bold text-slate-900">
+          {content.title} – {k.key}
+        </h1>
+        <p className="mt-1 text-sm text-slate-600">
+          {[paper.paper_type?.label, `${t.marks}: ${paper.total_marks}`, k.source].filter(Boolean).join(" · ")}
+        </p>
+      </header>
+      {content.sections.map((section, sectionIndex) => (
+        <section className="mt-6" key={`${section.title}-${sectionIndex}`}>
+          <h2 className="break-after-avoid text-base font-bold text-slate-900">{section.title}</h2>
+          <ol className="mt-2 space-y-3">
+            {section.questions.map((question) => {
+              number += 1;
+              const answer = question.answer || original.get(question.id);
+              return (
+                <li className="flex gap-3 break-inside-avoid text-[15px] leading-7" key={question.id}>
+                  <span className="w-7 shrink-0 text-right font-semibold">{number}.</span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm text-slate-500">{question.text.split("\n")[0].slice(0, 140)}</p>
+                    {answer ? (
+                      <p className="whitespace-pre-line text-slate-900">{answer}</p>
+                    ) : (
+                      <p className="italic text-slate-400">{k.missing}</p>
+                    )}
+                  </div>
+                  <span className="shrink-0 text-sm text-slate-600">
+                    ({question.marks} {question.marks === 1 ? t.m1 : t.m})
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      ))}
+    </article>
+  );
+}

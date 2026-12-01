@@ -135,6 +135,14 @@ RE_TASK_SUB = re.compile(
 )
 
 
+def clean_answer(lines: List[str]) -> str:
+    """A guide's answer text without page headers and footers, at most about 1500 characters."""
+    text = "\n".join(line for line in lines if line.strip())
+    text = RE_GUIDE_HEADER.sub("", text)
+    text = re.sub(r"[ \t]{2,}", " ", text).strip(" :-–")
+    return text[:1500]
+
+
 def needs_figure(question_type: str, text: str) -> bool:
     """A map or graph question that refers to a figure printed in the book (papers can't show it)."""
     if question_type not in ("map", "graph") and not re.search(MAP_GRAPH_WORDS, text[:300], re.I):
@@ -265,6 +273,7 @@ class Item:
     page: int
     marks: int = 0
     starred: bool = False
+    answer: List[str] = field(default_factory=list)  # the guide's "Ans." text for this question
 
     def joined(self) -> str:
         return "\n".join(part for part in self.text if part)
@@ -280,6 +289,7 @@ class Group:
     sub_style: Optional[str] = None
     last_label: str = ""
     answer_mode: bool = False
+    answer_target: Optional[Item] = None
 
 
 @dataclass
@@ -298,6 +308,7 @@ class DocumentParser:
         self.source_type = source_type
         self.language = language
         self.toc: Dict[str, str] = {}  # lesson number ("3", "1.2") -> title, in book order
+        self.toc_start: Dict[str, int] = {}  # lesson number -> first page, where the contents gives it
         self.lesson_number = ""
         self.lesson_title = ""
         self.lesson_seen = source_type == "question_paper"
@@ -352,6 +363,8 @@ class DocumentParser:
                 title = split_marks(match.group(2).strip(" .…-"))[0]
                 if len(norm_title(title)) >= 3:
                     self.toc.setdefault(lesson_no(match.group(1)), title)
+                    if match.re is RE_TOC_LINE:
+                        self.toc_start.setdefault(lesson_no(match.group(1)), to_int(match.group(3)))
         return toc_pages
 
     def lesson_start(self, line: str, position: int) -> Optional[Tuple[str, str]]:
@@ -431,6 +444,24 @@ class DocumentParser:
                 return str(number), match.group(2).strip()
         return None
 
+    def pages_from_contents(self, pages: List[Tuple[int, str]]) -> Optional[Dict[int, Tuple[str, str]]]:
+        """Each page's lesson from the contents' start pages, for a scanned guide whose chapter
+        headings are pictures. Entries whose page number is unreadable merge into the lesson before."""
+        last_page = max((page for page, _ in pages), default=0)
+        starts: List[Tuple[int, str]] = []
+        for number in self.toc:
+            start = self.toc_start.get(number)
+            if start and 1 <= start <= last_page and (not starts or start > starts[-1][0]):
+                starts.append((start, number))
+        if len(starts) < 2:
+            return None
+        mapping: Dict[int, Tuple[str, str]] = {}
+        for index, (start, number) in enumerate(starts):
+            end = starts[index + 1][0] - 1 if index + 1 < len(starts) else last_page
+            for page in range(start, end + 1):
+                mapping[page] = (number, self.toc[number])
+        return mapping
+
     def upcoming_toc_lessons(self) -> List[Tuple[str, str]]:
         """Contents entries after the current lesson, in book order."""
         numbers = list(self.toc)
@@ -482,7 +513,15 @@ class DocumentParser:
         return Item(text, page, starred=starred)
 
     def emit(
-        self, text: str, page: int, marks: int, instruction: str, strict: bool, starred: bool = False, activity: bool = False
+        self,
+        text: str,
+        page: int,
+        marks: int,
+        instruction: str,
+        strict: bool,
+        starred: bool = False,
+        activity: bool = False,
+        answer: Optional[List[str]] = None,
     ) -> None:
         text = RE_PAPER_FOOTER.sub("", RE_INLINE_ANSWER.sub("", text))
         text = RE_GUIDE_HEADER.sub("", text)
@@ -514,6 +553,7 @@ class DocumentParser:
             "difficulty": "hard" if starred else estimate_difficulty(question_type, text, marks),
             "page": page,
             "needs_figure": figure,
+            "answer": clean_answer(answer or []),
         }
         if activity:
             self.questions.append(record)
@@ -549,19 +589,29 @@ class DocumentParser:
                 "",
                 strict=False,
                 starred=group.head.starred,
+                answer=[part for item in (group.head, *group.subs) for part in item.answer],
             )
             if self.region is not None:
                 self.add_section(head_text, 1, head_marks, [head_marks], sample=head_text)
         elif group.subs:
+            self.share_answers(group)
             per_marks = []
             for sub in group.subs:
                 text, marks = split_marks(sub.joined())
                 per_marks.append(marks)
-                self.emit(text, sub.page, marks or self._share(head_marks, len(group.subs)), head_text, strict=strict and not head_text, starred=sub.starred or group.head.starred)
+                self.emit(
+                    text,
+                    sub.page,
+                    marks or self._share(head_marks, len(group.subs)),
+                    head_text,
+                    strict=strict and not head_text,
+                    starred=sub.starred or group.head.starred,
+                    answer=sub.answer,
+                )
             if self.region is not None:
                 self.add_section(head_text, len(group.subs), head_marks, per_marks)
         else:
-            self.emit(head_text, group.head.page, head_marks, "", strict=strict, starred=group.head.starred)
+            self.emit(head_text, group.head.page, head_marks, "", strict=strict, starred=group.head.starred, answer=group.head.answer)
             if self.region is not None:
                 self.add_section("", 1, head_marks, [head_marks], sample=head_text)
 
@@ -631,6 +681,7 @@ class DocumentParser:
         if top and not (group and group.q_prefixed and not is_instruction(top.group(2))):
             rest = top.group(2)
             if group and group.answer_mode and not (is_question_like(rest) or is_instruction(rest)):
+                self.add_answer(group, line)
                 return True  # a numbered point inside an answer
             self.close_group()
             self.last_top = to_int(top.group(1))
@@ -673,6 +724,7 @@ class DocumentParser:
                 self.group = Group(head=self.item([rest], page), q_prefixed=True)
                 return True
             if group.answer_mode and not (starts_sub and is_question_like(rest)):
+                self.add_answer(group, line)
                 return True
             if starts_sub:
                 group.sub_style = style
@@ -686,13 +738,36 @@ class DocumentParser:
 
         if RE_ANSWER.match(line):
             group.answer_mode = True
+            group.answer_target = group.subs[-1] if group.subs else group.head
+            self.add_answer(group, RE_ANSWER.sub("", line, count=1))
             return True
         if group.answer_mode:
+            self.add_answer(group, line)
             return True
         target = group.subs[-1] if group.subs else group.head
         target.text[-1] = f"{target.text[-1]} {line}".strip()
         return True
 
+
+    @staticmethod
+    def share_answers(group: Group) -> None:
+        """One "Ans. (1) Right (2) Wrong" for a group's sub-questions: each part to its own question."""
+        holders = [sub for sub in group.subs if sub.answer]
+        if len(group.subs) < 2 or len(holders) != 1:
+            return
+        text = " ".join(holders[0].answer)
+        parts = re.split(rf"(?:^|\s)\(\s*(?:{NUM}|[ivx]{{1,4}}|[a-h])\s*\)\s*", text)
+        lead, parts = parts[0].strip(), [part.strip() for part in parts[1:]]
+        if len(parts) != len(group.subs) or not all(parts):
+            return
+        for sub, part in zip(group.subs, parts):
+            sub.answer = [f"{lead} {part}".strip() if lead and len(lead) < 60 else part]
+
+    @staticmethod
+    def add_answer(group: Group, line: str) -> None:
+        target = group.answer_target
+        if target is not None and line.strip() and sum(len(part) for part in target.answer) < 2000:
+            target.answer.append(line.strip())
 
     # ----------------------------------------------------------------- map / graph activities
 
@@ -889,6 +964,7 @@ class DocumentParser:
         pages: List[Tuple[int, str]],
         lessons: Optional[Dict[str, str]] = None,
         page_lessons: Optional[Dict[int, Tuple[str, str]]] = None,
+        contents_pages: bool = False,
     ) -> Dict[str, Any]:
         toc_pages = self.read_toc(pages) if self.source_type != "question_paper" else set()
         if lessons:
@@ -899,7 +975,11 @@ class DocumentParser:
             for number, title in lessons.items():
                 mine = own.get(number, "")
                 close = mine and "�" not in mine and SequenceMatcher(None, norm_title(mine), norm_title(title)).ratio() >= 0.7
-                self.toc[number] = mine if close else title
+                # A guide in another script than the textbook's titles: its own contents title is kept.
+                other_script = bool(mine) and bool(re.search(r"[ऀ-ॿ]", mine)) != bool(re.search(r"[ऀ-ॿ]", title))
+                self.toc[number] = mine if close or other_script else title
+        if contents_pages and not page_lessons:
+            page_lessons = self.pages_from_contents(pages)
         for page, text in pages:
             if page in toc_pages or self.done:
                 continue
@@ -968,4 +1048,19 @@ def parse_document(
     `page_lessons` (page -> (lesson number, title)) sets each page's lesson directly, for a textbook
     whose headings can't be read but whose pages match another edition's.
     """
-    return DocumentParser(source_type, language).parse(sorted(pages), lessons, page_lessons)
+    pages = sorted(pages)
+    result = DocumentParser(source_type, language).parse(pages, lessons, page_lessons)
+    if source_type == "guide" and page_lessons is None:
+        # A scanned guide's chapter headings may be pictures: also split it by the contents' start
+        # pages, and use that reading only if it finds more lessons.
+        by_pages = DocumentParser(source_type, language).parse(pages, lessons, None, contents_pages=True)
+
+        def lessons_found(parsed: Dict[str, Any]) -> Tuple[int, int]:
+            # The book's real lessons found, then fewer lessons that aren't in the book.
+            found = {q["lesson_number"] for q in parsed["questions"] if q["lesson_number"]}
+            real = found & set(lessons) if lessons else found
+            return len(real), -len(found - real)
+
+        if lessons_found(by_pages) > lessons_found(result):
+            result = by_pages
+    return result

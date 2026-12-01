@@ -102,7 +102,7 @@ def public_paper(paper: Dict[str, Any]) -> Dict[str, Any]:
     keys = (
         "paper_id", "board", "subject", "language", "title", "duration_minutes", "total_marks",
         "general_instructions", "sections", "counts", "pattern", "translations",
-        "paper_type", "lessons", "medium_label",
+        "paper_type", "lessons", "medium_label", "bilingual",
     )
     result = {key: paper.get(key) for key in keys}
     result["translations"] = result["translations"] or {}
@@ -273,6 +273,30 @@ def page_lessons_from_english(source: Dict[str, Any], pages: List[Any]) -> Optio
     return mapping or None
 
 
+def guide_lessons_by_content(source: Dict[str, Any], pages: List[Any]) -> Optional[Dict[int, Any]]:
+    """Each guide page's lesson, by comparing its text with the textbook's lessons."""
+    database = get_database()
+    lessons = []
+    for textbook in database["sources"].find(
+        {**subject_filter(source["board"], source["subject"], source["language"]), "source_type": "textbook"},
+        {"_id": 0, "source_id": 1},
+    ):
+        questions = list(
+            database["questions"].find(
+                {"source_id": textbook["source_id"]},
+                {"_id": 0, "lesson_number": 1, "lesson_title": 1, "page": 1, "seq": 1, "text": 1},
+            )
+        )
+        texts = {
+            page["page"]: page["text"]
+            for page in database["source_pages"].find({"source_id": textbook["source_id"]}, {"_id": 0, "page": 1, "text": 1})
+        }
+        lessons.extend(lesson_texts(questions, texts))
+    if len(lessons) < 2:
+        return None
+    return LessonMatcher(lessons).page_lessons(sorted(pages)) or None
+
+
 def textbook_lessons(source: Dict[str, Any]) -> Optional[Dict[str, str]]:
     """For a guide: the lessons of the subject's textbook (number -> title, in book order)."""
     if source["source_type"] != "guide":
@@ -350,6 +374,7 @@ def build_question_records(source: Dict[str, Any], parsed: Dict[str, Any]) -> Li
                 "text_key": bank.text_key(item["text"]),
                 "page": item["page"],
                 "needs_figure": bool(item.get("needs_figure")),
+                "answer": item.get("answer", ""),
                 "seq": item["page"] * 1000 + index,
                 "created_at": created_at,
             }
@@ -372,9 +397,22 @@ def complete_source(source_id: str) -> Dict[str, Any]:
     if not pages:
         raise HTTPException(status_code=400, detail="No page text was received for this upload.")
 
+    known_lessons = textbook_lessons(source)
     parsed = parse_document(
-        pages, source["source_type"], source["language"], textbook_lessons(source), page_lessons_from_english(source, pages)
+        pages, source["source_type"], source["language"], known_lessons, page_lessons_from_english(source, pages)
     )
+    if source["source_type"] == "guide" and known_lessons:
+        # A scanned guide whose chapter headings and contents can't be read: split it by matching
+        # each page's content to the textbook's lessons, if that finds more of the book's lessons.
+        by_content = guide_lessons_by_content(source, pages)
+        if by_content:
+            alternative = parse_document(pages, "guide", source["language"], known_lessons, by_content)
+
+            def lessons_found(result: Dict[str, Any]) -> int:
+                return len({q["lesson_number"] for q in result["questions"]} & set(known_lessons))
+
+            if lessons_found(alternative) > lessons_found(parsed):
+                parsed = alternative
     if source["source_type"] == "question_paper":
         try:
             assign_lessons(source, parsed)
@@ -536,7 +574,8 @@ class PaperCreate(BaseModel):
     duration_minutes: int = Field(0, ge=0, le=600)
     paper_type: Optional[Literal["full_portion", "unit_test_1", "unit_test_2", "midterm", "class_test"]] = None
     lessons: List[str] = Field(default_factory=list, max_length=60)  # lesson numbers; ignored for full portion
-    medium_label: str = Field("", max_length=40)  # shown on the paper, e.g. "Semi-English"
+    medium_label: str = Field("", max_length=40)  # shown on the paper, e.g. "Marathi / Semi"
+    bilingual: bool = False  # also wanted in Marathi: the paper page adds the translation
 
 
 @app.get("/api/paper-types")
@@ -568,6 +607,8 @@ def create_paper(request: PaperCreate) -> Dict[str, Any]:
         selected = bank.select_questions(bank.for_papers(questions), wanted)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    selected = [dict(question) for question in selected]
+    attach_answers(selected, request.board, request.subject, request.language)
 
     subject = questions[0]["subject"]
     marathi = request.language == "mr"
@@ -612,6 +653,23 @@ def create_paper(request: PaperCreate) -> Dict[str, Any]:
     return {**public_paper(paper), "note": note}
 
 
+def attach_answers(selected: List[Dict[str, Any]], board: str, subject: str, language: str) -> None:
+    """Gives each selected question the answer printed in the subject's Navneet guide: its own
+    answer for a guide question, otherwise the answer of the guide question it matches."""
+    try:
+        guide_answers = list(
+            get_database()["questions"].find(
+                {**subject_filter(board, subject, language), "source_type": "guide", "answer": {"$nin": ["", None]}},
+                {"_id": 0, "text": 1, "text_key": 1, "answer": 1, "lesson_number": 1},
+            )
+        )
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="Answers could not be loaded.") from error
+    matcher = bank.AnswerMatcher(guide_answers)
+    for question in selected:
+        question["answer"] = question.get("answer") or matcher.find(question)
+
+
 def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
     """A paper of a given type: its marks and time come from the type, its questions from the chosen
     lessons (all lessons for a full portion test), split by difficulty by share of the marks."""
@@ -630,6 +688,8 @@ def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
             raise HTTPException(status_code=400, detail="Choose the lessons this paper covers.")
         chosen = {bank.lesson_number(number) for number in request.lessons}
         questions = [q for q in questions if bank.lesson_number(q.get("lesson_number", "")) in chosen]
+    # Answers first, so selection can prefer questions the Navneet guide answers.
+    attach_answers(questions, request.board, request.subject, request.language)
     try:
         selected = bank.select_by_marks(questions, spec["marks"], percent)
     except ValueError as error:
@@ -663,6 +723,7 @@ def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
         "subject_key": bank.subject_key(subject),
         "language": request.language,
         "medium_label": request.medium_label.strip(),
+        "bilingual": request.bilingual and request.language == "en",
         "title": title,
         "paper_type": {"id": spec["id"], "label": spec["label"]},
         "lessons": sorted({bank.lesson_number(n) for n in request.lessons}) if not spec["full_portion"] else [],
@@ -729,6 +790,7 @@ def read_paper(paper_id: str) -> Dict[str, Any]:
 class TranslatedQuestion(BaseModel):
     id: str
     text: str = Field(max_length=5000)
+    answer: str = Field("", max_length=6000)
 
 
 class TranslatedSection(BaseModel):

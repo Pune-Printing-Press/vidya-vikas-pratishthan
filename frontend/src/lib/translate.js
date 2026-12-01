@@ -32,7 +32,9 @@ export async function createMarathiTranslator(onStatus) {
 /** Translates a paper's title, instructions, section titles and questions, keeping line breaks. */
 export async function translatePaper(translator, paper, onProgress) {
   const total =
-    2 + paper.general_instructions.length + paper.sections.reduce((sum, s) => sum + 2 + s.questions.length, 0);
+    2 +
+    paper.general_instructions.length +
+    paper.sections.reduce((sum, s) => sum + 2 + s.questions.length + s.questions.filter((q) => q.answer).length, 0);
   let done = 0;
   const step = () => onProgress?.(Math.round((++done / total) * 100));
 
@@ -62,7 +64,11 @@ export async function translatePaper(translator, paper, onProgress) {
       questions: [],
     };
     for (const question of section.questions) {
-      translated.questions.push({ id: question.id, text: await translate(question.text) });
+      translated.questions.push({
+        id: question.id,
+        text: await translate(question.text),
+        answer: question.answer ? await translate(question.answer) : "",
+      });
     }
     result.sections.push(translated);
   }

@@ -215,6 +215,8 @@ def select_by_marks(
     pools = {d: [q for q in questions if q.get("difficulty") == d] for d in DIFFICULTIES}
     for pool in pools.values():
         rng.shuffle(pool)
+        # Questions with a guide answer first, so the answer key is as complete as possible.
+        pool.sort(key=lambda q: not q.get("answer"))
     goals = _split(total, percent)
     selected: List[Dict[str, Any]] = []
     used = set()
@@ -259,7 +261,46 @@ def _paper_question(question: Dict[str, Any], marks: int) -> Dict[str, Any]:
         "difficulty": question.get("difficulty", "medium"),
         "question_type": question.get("question_type", "other"),
         "lesson_title": question.get("lesson_title", ""),
+        "answer": question.get("answer", ""),
     }
+
+
+class AnswerMatcher:
+    """Finds a guide's answer for a question: the guide question with the same text, or failing
+    that the most similar one (same lesson first), if similar enough."""
+
+    def __init__(self, guide_questions: Iterable[Dict[str, Any]]):
+        self.by_key: Dict[str, str] = {}
+        self.entries: List[Tuple[set, str, str]] = []
+        for item in guide_questions:
+            key = item.get("text_key") or text_key(item["text"])
+            self.by_key.setdefault(key, item["answer"])
+            words = _words(item["text"])
+            if len(words) >= 3:
+                self.entries.append((words, item.get("lesson_number", ""), item["answer"]))
+
+    def find(self, question: Dict[str, Any], minimum: float = 0.6) -> str:
+        key = question.get("text_key") or text_key(question["text"])
+        if key in self.by_key:
+            return self.by_key[key]
+        words = _words(question["text"])
+        if len(words) < 3:
+            return ""
+        best, best_score = "", 0.0
+        for entry_words, lesson, answer in self.entries:
+            overlap = len(words & entry_words)
+            if not overlap:
+                continue
+            score = overlap / len(words | entry_words)
+            if lesson and lesson == question.get("lesson_number"):
+                score += 0.05
+            if score > best_score:
+                best, best_score = answer, score
+        return best if best_score >= minimum else ""
+
+
+def _words(text: str) -> set:
+    return {word for word in re.findall(r"(?:[^\W\d_]|[\u0900-\u0963\u0971-\u097f]){2,}|\d+", text.casefold())}
 
 
 def simple_sections(selected: List[Dict[str, Any]], language: str = "en") -> List[Dict[str, Any]]:
@@ -360,11 +401,13 @@ def total_marks(sections: List[Dict[str, Any]]) -> int:
 
 def apply_translation(paper: Dict[str, Any], translated: Dict[str, Any]) -> Dict[str, Any]:
     """Merge AI translations into a copy of the paper's layout; untranslated text stays as is."""
-    texts = {}
+    texts, answers = {}, {}
     for section in translated.get("sections", []):
         for item in section.get("questions", []):
             if item.get("id") and item.get("text"):
                 texts[item["id"]] = item["text"]
+            if item.get("id") and item.get("answer"):
+                answers[item["id"]] = item["answer"]
 
     translated_sections = translated.get("sections", [])
     sections = []
@@ -374,7 +417,10 @@ def apply_translation(paper: Dict[str, Any], translated: Dict[str, Any]) -> Dict
             {
                 "title": source.get("title") or section["title"],
                 "instructions": source.get("instructions") or section.get("instructions", ""),
-                "questions": [{**q, "text": texts.get(q["id"], q["text"])} for q in section["questions"]],
+                "questions": [
+                    {**q, "text": texts.get(q["id"], q["text"]), "answer": answers.get(q["id"], q.get("answer", ""))}
+                    for q in section["questions"]
+                ],
             }
         )
     return {

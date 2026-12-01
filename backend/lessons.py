@@ -39,15 +39,48 @@ class LessonMatcher:
             norm = math.sqrt(sum(value * value for value in vector.values())) or 1.0
             self.vectors.append({word: value / norm for word, value in vector.items()})
 
-    def match(self, text: str, minimum: float = 0.04) -> Optional[Tuple[str, str]]:
+    def scores(self, text: str) -> List[float]:
+        """Similarity of the text to each lesson, in lesson order."""
         words = Counter(word for word in tokens(text) if word in self.idf)
         if not words or not self.vectors:
-            return None
+            return [0.0] * len(self.vectors)
         query = {word: (1 + math.log(n)) * self.idf[word] for word, n in words.items()}
         norm = math.sqrt(sum(value * value for value in query.values())) or 1.0
-        scores = [sum(vector.get(word, 0.0) * value for word, value in query.items()) / norm for vector in self.vectors]
+        return [sum(vector.get(word, 0.0) * value for word, value in query.items()) / norm for vector in self.vectors]
+
+    def match(self, text: str, minimum: float = 0.04) -> Optional[Tuple[str, str]]:
+        scores = self.scores(text)
+        if not scores:
+            return None
         best = max(range(len(scores)), key=scores.__getitem__)
         return self.lessons[best] if scores[best] >= minimum else None
+
+    def page_lessons(self, pages: List[Tuple[int, str]]) -> Dict[int, Tuple[str, str]]:
+        """Each page's lesson by its content, for a book whose headings can't be read. Lessons run
+        in book order, so the assignment is the best-scoring sequence that never goes back a lesson."""
+        if len(self.lessons) < 2 or not pages:
+            return {}
+        table = [self.scores(text) for _, text in pages]
+        count = len(self.lessons)
+        best = [table[0][:]]  # best[i][l]: best total for pages 0..i with page i in lesson l
+        back: List[List[int]] = [[0] * count]
+        for row in table[1:]:
+            previous = best[-1]
+            running, running_at = float("-inf"), 0
+            totals, links = [], []
+            for lesson in range(count):
+                if previous[lesson] > running:
+                    running, running_at = previous[lesson], lesson
+                totals.append(running + row[lesson])
+                links.append(running_at)
+            best.append(totals)
+            back.append(links)
+        lesson = max(range(count), key=best[-1].__getitem__)
+        chosen = [0] * len(pages)
+        for index in range(len(pages) - 1, -1, -1):
+            chosen[index] = lesson
+            lesson = back[index][lesson]
+        return {page: self.lessons[chosen[i]] for i, (page, _) in enumerate(pages)}
 
 
 def lesson_ranges(questions: List[Dict[str, Any]], first_page: int = 1) -> List[Tuple[str, str, int, int]]:
