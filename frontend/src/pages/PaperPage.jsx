@@ -19,11 +19,30 @@ function Step({ number, title, children, disabled }) {
   );
 }
 
+/**
+ * Splits `total` questions by percentages, rounding so the parts add up to the total
+ * (largest remainder first). Returns {easy, medium, hard}.
+ */
+function countsFromPercent(total, percent) {
+  const exact = DIFFICULTIES.map((d) => ({ id: d.id, value: (total * (Number(percent[d.id]) || 0)) / 100 }));
+  const counts = Object.fromEntries(exact.map((part) => [part.id, Math.floor(part.value)]));
+  let left = total - Object.values(counts).reduce((sum, n) => sum + n, 0);
+  for (const part of [...exact].sort((a, b) => (b.value % 1) - (a.value % 1))) {
+    if (left <= 0) break;
+    if (part.value > 0) {
+      counts[part.id] += 1;
+      left -= 1;
+    }
+  }
+  return counts;
+}
+
 function CreatePaper({ navigate }) {
   const [board, setBoard] = useState("");
   const [subject, setSubject] = useState("");
   const [language, setLanguage] = useState("en");
-  const [counts, setCounts] = useState({ easy: "", medium: "", hard: "" });
+  const [totalQuestions, setTotalQuestions] = useState("20");
+  const [percent, setPercent] = useState({ easy: "30", medium: "50", hard: "20" });
   const [title, setTitle] = useState("");
   const [duration, setDuration] = useState("");
   const [busy, setBusy] = useState(false);
@@ -34,7 +53,11 @@ function CreatePaper({ navigate }) {
     [board, subject, language],
   );
   const available = stats.data?.counts;
-  const total = DIFFICULTIES.reduce((sum, d) => sum + (Number(counts[d.id]) || 0), 0);
+  const percentTotal = DIFFICULTIES.reduce((sum, d) => sum + (Number(percent[d.id]) || 0), 0);
+  const total = Math.max(0, Math.floor(Number(totalQuestions) || 0));
+  const counts = countsFromPercent(total, percent);
+  const short = available ? DIFFICULTIES.filter((d) => counts[d.id] > available[d.id]) : [];
+  const ready = total > 0 && percentTotal === 100 && !short.length;
 
   function chooseBoard(id) {
     setBoard(id);
@@ -44,7 +67,14 @@ function CreatePaper({ navigate }) {
   async function handleSubmit(event) {
     event.preventDefault();
     setError("");
-    if (!total) return setError("Enter how many questions of each difficulty you want.");
+    if (!total) return setError("Enter the total number of questions.");
+    if (percentTotal !== 100) return setError(`The percentages add up to ${percentTotal}%. Make them add up to 100%.`);
+    if (short.length) {
+      return setError(
+        short.map((d) => `${d.label}: ${counts[d.id]} needed, ${available[d.id]} available`).join(". ") +
+          ". Lower the total or change the percentages.",
+      );
+    }
     setBusy(true);
     try {
       const paper = await api("/papers", {
@@ -53,9 +83,9 @@ function CreatePaper({ navigate }) {
           board,
           subject,
           language,
-          easy: Number(counts.easy) || 0,
-          medium: Number(counts.medium) || 0,
-          hard: Number(counts.hard) || 0,
+          easy: counts.easy,
+          medium: counts.medium,
+          hard: counts.hard,
           title,
           duration_minutes: Number(duration) || 0,
         },
@@ -117,27 +147,54 @@ function CreatePaper({ navigate }) {
           <Alert>{stats.error}</Alert>
         </Step>
 
-        <Step disabled={!board || !subject} number="3" title="How many questions of each level?">
-          <div className="grid gap-4 sm:grid-cols-3">
-            {DIFFICULTIES.map((d) => (
-              <Field
-                hint={available ? `${available[d.id]} available` : undefined}
-                key={d.id}
-                label={`${d.label} questions`}
-              >
-                <input
-                  className={inputClass}
-                  inputMode="numeric"
-                  max={available ? available[d.id] : 100}
-                  min="0"
-                  onChange={(e) => setCounts({ ...counts, [d.id]: e.target.value })}
-                  placeholder="0"
-                  type="number"
-                  value={counts[d.id]}
-                />
-              </Field>
-            ))}
+        <Step disabled={!board || !subject} number="3" title="How many questions, and what share of each level?">
+          <div className="grid gap-4 sm:grid-cols-4">
+            <Field hint={available ? `${stats.data.total} in the bank` : undefined} label="Total questions">
+              <input
+                className={inputClass}
+                inputMode="numeric"
+                max="200"
+                min="1"
+                onChange={(e) => setTotalQuestions(e.target.value)}
+                type="number"
+                value={totalQuestions}
+              />
+            </Field>
+            {DIFFICULTIES.map((d) => {
+              const tooFew = available && counts[d.id] > available[d.id];
+              return (
+                <Field
+                  hint={
+                    <span className={tooFew ? "font-medium text-red-600" : undefined}>
+                      = {counts[d.id]} question{counts[d.id] === 1 ? "" : "s"}
+                      {available ? ` · ${available[d.id]} available` : ""}
+                    </span>
+                  }
+                  key={d.id}
+                  label={`${d.label} (%)`}
+                >
+                  <div className="relative">
+                    <input
+                      className={`${inputClass} pr-8`}
+                      inputMode="numeric"
+                      max="100"
+                      min="0"
+                      onChange={(e) => setPercent({ ...percent, [d.id]: e.target.value })}
+                      placeholder="0"
+                      type="number"
+                      value={percent[d.id]}
+                    />
+                    <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-slate-400">
+                      %
+                    </span>
+                  </div>
+                </Field>
+              );
+            })}
           </div>
+          <p className={`mt-3 text-sm ${percentTotal === 100 ? "text-slate-500" : "font-medium text-red-600"}`}>
+            Percentages add up to {percentTotal}%{percentTotal === 100 ? "." : " (they must add up to 100%)."}
+          </p>
           <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
             <Field label="Paper title (optional)">
               <input
@@ -164,7 +221,7 @@ function CreatePaper({ navigate }) {
 
         <Alert>{error}</Alert>
         <div className="flex flex-wrap items-center gap-3">
-          <Button busy={busy} disabled={!board || !subject || !total} type="submit">
+          <Button busy={busy} disabled={!board || !subject || !ready} type="submit">
             {busy ? "Creating paper…" : `Create paper (${total} questions)`}
           </Button>
 

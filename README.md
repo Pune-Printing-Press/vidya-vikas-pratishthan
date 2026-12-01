@@ -24,8 +24,9 @@ folder on Vercel, configured by one `.env` file.
 2. **Question bank.** View questions lesson by lesson, for one upload or a whole
    subject, and download them as a PDF. Correct a question's difficulty, fix its
    text, or delete it in place.
-3. **Create question paper.** Choose the board, then the subject, then how many
-   easy, medium and difficult questions you want. Questions are picked at random.
+3. **Create question paper.** Choose the board, then the subject, then the total number of
+   questions and what percentage should be easy, medium and difficult (the percentages must
+   add up to 100). Questions are picked at random.
    If a model question paper was uploaded for the subject, questions are placed in
    its sections by question type and marks. Otherwise they are grouped by
    difficulty.
