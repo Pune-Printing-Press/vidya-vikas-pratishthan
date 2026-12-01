@@ -105,11 +105,19 @@ function SubjectBank() {
   const partInfo = BANK_PARTS.find((item) => item.id === activePart);
   const allLessons = data?.lessons || [];
   const withParts = allLessons.filter((lesson) => countQuestions([lesson], parts));
-  const single = printing?.lesson || allLessons.find((lesson) => lessonId(lesson) === lessonFilter);
+  // While saving a PDF, `printing` decides what is shown: one lesson, or (lesson null) the whole bank.
+  const single = printing ? printing.lesson : allLessons.find((lesson) => lessonId(lesson) === lessonFilter);
   const lessons = single ? [single] : withParts;
   const shownCount = countQuestions(lessons, parts);
   const kind = partInfo ? partInfo.title : "Question Bank";
   const title = single ? `${chosen} – ${lessonName(single, language)} – ${kind}` : `${chosen} – ${kind}`;
+
+  function downloadBank(partId) {
+    const info = BANK_PARTS.find((item) => item.id === partId);
+    flushSync(() => setPrinting({ lesson: null, part: partId })); // the whole subject, lesson by lesson
+    printDocument(`${board} ${chosen} – ${info ? info.title : "Question Bank"}`);
+    setPrinting(null);
+  }
 
   function downloadLesson(lesson, partId) {
     const info = BANK_PARTS.find((item) => item.id === partId);
@@ -195,6 +203,17 @@ function SubjectBank() {
             <Button disabled={!shownCount} onClick={() => printDocument(`${board} ${title}`)}>
               Download PDF
             </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 text-sm ring-1 ring-slate-200 print:hidden">
+            <span className="font-semibold text-slate-700">Download the whole {chosen} bank:</span>
+            {[{ id: "all", label: "Full bank", title: "Question Bank" }, ...BANK_PARTS].map((item) => {
+              const count = countQuestions(allLessons, item.id === "all" ? ALL_PARTS : [item.id]);
+              return (
+                <Button disabled={!count} key={item.id} onClick={() => downloadBank(item.id)} variant="secondary">
+                  {item.label} ({count})
+                </Button>
+              );
+            })}
           </div>
           {shownCount ? (
             <div className="rounded-xl border border-slate-200 shadow-sm print:border-0 print:shadow-none">

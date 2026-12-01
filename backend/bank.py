@@ -163,6 +163,9 @@ PAPER_TYPES = {
 }
 PAPER_MARKS = {("short", False): 20, ("short", True): 40, ("long", False): 40, ("long", True): 80}
 PAPER_MINUTES = {20: 60, 40: 120, 80: 180}
+# Printed length: one A4 page per 10 marks, as in the board's practice exams (40-mark papers on
+# 4 pages, 80-mark language papers on 8).
+MARKS_PER_PAGE = 10
 _LANGUAGE_SUBJECT = re.compile(
     r"english|marathi|hindi|sanskrit|urdu|gujarati|kannada|telugu|tamil|bengali|punjabi|french|german|"
     r"मराठी|हिंदी|हिन्दी|संस्कृत|इंग्रजी",
@@ -184,6 +187,7 @@ def paper_spec(paper_type: str, subject: str) -> Dict[str, Any]:
         "label": label,
         "marks": marks,
         "minutes": PAPER_MINUTES[marks],
+        "pages": max(1, marks // MARKS_PER_PAGE),
         "full_portion": paper_type == "full_portion",
     }
 
@@ -220,15 +224,22 @@ def select_by_marks(
     goals = _split(total, percent)
     selected: List[Dict[str, Any]] = []
     used = set()
+    picked_words: List[set] = []
+
+    def near_copy(question: Dict[str, Any]) -> bool:
+        # The same question from the textbook and the guide, worded a little differently.
+        words = _words(question.get("text", ""))
+        return len(words) >= 4 and any(len(words & other) / len(words | other) >= 0.7 for other in picked_words)
 
     def take(candidates: List[Dict[str, Any]], budget: int) -> int:
         for question in candidates:
             if budget <= 0:
                 break
             marks = marks_for(question)
-            if question["question_id"] not in used and marks <= budget:
+            if question["question_id"] not in used and marks <= budget and not near_copy(question):
                 used.add(question["question_id"])
                 selected.append({**question, "marks": marks})
+                picked_words.append(_words(question.get("text", "")))
                 budget -= marks
         return budget
 

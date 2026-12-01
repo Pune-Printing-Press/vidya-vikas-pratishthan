@@ -102,7 +102,7 @@ def public_paper(paper: Dict[str, Any]) -> Dict[str, Any]:
     keys = (
         "paper_id", "board", "subject", "language", "title", "duration_minutes", "total_marks",
         "general_instructions", "sections", "counts", "pattern", "translations",
-        "paper_type", "lessons", "medium_label", "bilingual",
+        "paper_type", "lessons", "medium_label", "bilingual", "pages",
     )
     result = {key: paper.get(key) for key in keys}
     result["translations"] = result["translations"] or {}
@@ -678,6 +678,10 @@ def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="The easy, medium and difficult percentages must add up to 100.")
     spec = bank.paper_spec(request.paper_type, request.subject)
     questions = bank.for_papers(load_bank(request.board, request.subject, request.language))
+    if not bank.is_language_subject(request.subject):
+        # Longer "questions" outside the language papers are nearly always two OCR'd columns run
+        # together; they stay in the bank (to be fixed there) but are left out of papers.
+        questions = [q for q in questions if len(q.get("text", "")) <= 500]
     if not questions:
         raise HTTPException(
             status_code=404,
@@ -728,6 +732,7 @@ def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
         "paper_type": {"id": spec["id"], "label": spec["label"]},
         "lessons": sorted({bank.lesson_number(n) for n in request.lessons}) if not spec["full_portion"] else [],
         "duration_minutes": spec["minutes"],
+        "pages": spec["pages"],
         "total_marks": bank.total_marks(sections),
         "general_instructions": general_instructions,
         "sections": sections,
@@ -790,7 +795,7 @@ def read_paper(paper_id: str) -> Dict[str, Any]:
 class TranslatedQuestion(BaseModel):
     id: str
     text: str = Field(max_length=5000)
-    answer: str = Field("", max_length=6000)
+    answer: str = Field("", max_length=12000)
 
 
 class TranslatedSection(BaseModel):
