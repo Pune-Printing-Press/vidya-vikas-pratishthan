@@ -137,8 +137,9 @@ def find_pattern(board: str, subject: str, language: str) -> Optional[Dict[str, 
     except PyMongoError as error:
         raise HTTPException(status_code=503, detail="Model papers could not be loaded from MongoDB.") from error
     patterns = [p for p in patterns if p.get("sections")]
-    same_language = [p for p in patterns if p.get("language") == language]
-    return (same_language or patterns or [None])[0]
+    # The board paper printed in the subject's Navneet guide sets the format; then any other paper.
+    patterns.sort(key=lambda p: (p.get("language") != language, p.get("source_type") != "guide", -len(p.get("sections", []))))
+    return (patterns or [None])[0]
 
 
 # --------------------------------------------------------------------------- health & catalogue
@@ -428,6 +429,7 @@ def complete_source(source_id: str) -> Dict[str, Any]:
             "subject": source["subject"],
             "subject_key": source["subject_key"],
             "language": source["language"],
+            "source_type": source["source_type"],
             "created_at": now(),
             **paper,
             # An uploaded paper without its own heading is named after its file.

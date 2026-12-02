@@ -84,6 +84,13 @@ RE_MODEL_PAPER = re.compile(
     r"(?:question\s*)?(?:paper|प्रश्नपत्रिका|कृतिपत्रिका)",
     re.I,
 )
+# The board's paper at the end of a guide: "BOARD'S QUESTION PAPER : JULY 2025",
+# "Board's Activity Sheet : July 2022", "बोर्डाची कृतिपत्रिका : जुलै २०२५" (also each page's header).
+RE_BOARD_PAPER = re.compile(
+    r"^\W{0,3}(?:board\s*['’`]?\s*s\s+(?:question\s+paper|activity\s+sheet)|"
+    r"बोर्डा(?:ची|ंची)\s+(?:\S\s+)?(?:प्रश्\s*नपत्रिका|कृतिपत्रिका))\s*[:(]",
+    re.I,
+)
 # Lesson text that follows an exercise in a textbook ("Let's learn.", "Ex. (2)", "Activity : ...").
 RE_EXERCISE_END = re.compile(
     r"^(?:let[’']?s\s+(?:learn|recall|study|think|discuss|remember)|let\s+us\s+(?:learn|recall|study)|"
@@ -199,7 +206,8 @@ EASY_TYPES = {"mcq", "true_false", "fill_in_the_blank", "match_the_following", "
 
 
 def clean(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", text).split())
+    text = unicodedata.normalize("NFC", text).replace("\u200d", "").replace("\u200c", "")
+    return " ".join(text.split())
 
 
 def to_int(value: str) -> int:
@@ -290,6 +298,7 @@ class Group:
     last_label: str = ""
     answer_mode: bool = False
     answer_target: Optional[Item] = None
+    loose: bool = False  # opened by an unnumbered line ending in ":"; prose after it ends it
 
 
 @dataclass
@@ -326,6 +335,7 @@ class DocumentParser:
         self.last_top = 0
         self.task: Optional[Dict[str, Any]] = None  # a map/graph activity being read
         self.paper_started = False  # a question paper's Q.1 has been reached
+        self.final_paper = False  # inside a guide's board paper (its last pages): no more lessons
         if source_type == "question_paper":
             self._open_region("Question paper")
 
@@ -368,6 +378,10 @@ class DocumentParser:
         return toc_pages
 
     def lesson_start(self, line: str, position: int) -> Optional[Tuple[str, str]]:
+        # Scanned headings carry marks from the heading's box: "= ७. गवताचे पाते )", "§ ८ अ वाट पाहताना )".
+        boxed = bool(re.match(rf"^[=§~*#•·|]\s*{NUM}", line) or re.search(r"\s[)\]|]\s*$", line))
+        if boxed:
+            line = re.sub(r"\s+[)\]|]\s*$", "", re.sub(r"^[=§~*#•·|]\s*", "", line))
         match = RE_LESSON_KEYWORD.match(line)
         if match and len(line) <= 100:
             number = str(to_int(match.group(1)))
@@ -432,7 +446,7 @@ class DocumentParser:
             and self.region is None
             # A short heading may sit below OCR'd border ornaments.
             and (position <= 2 or (position <= 4 and len(match.group(2).split()) <= 3))
-            and not match.group(2).rstrip().endswith((".", ":", "।"))
+            and (not match.group(2).rstrip().endswith((".", ":", "।")) or match.group(2).rstrip().endswith("..."))
             and not re.search(r"[,;\d०-९]", match.group(2))
             and not is_question_like(match.group(2))
             and len(match.group(2).split()) <= 8
@@ -440,7 +454,9 @@ class DocumentParser:
             number = to_int(match.group(1))
             current = int(self.lesson_number) if self.lesson_number.isdigit() else 0
             # One lesson's heading may be unreadable in a scan, so the next-but-one is accepted too.
-            if number == current + 1 or (self.source_type != "question_paper" and current and number == current + 2):
+            # A boxed heading is clearly a lesson title: lessons whose headings were pictures may lie between.
+            ahead = 6 if boxed else 2
+            if number == current + 1 or (self.source_type != "question_paper" and current and current < number <= current + ahead):
                 return str(number), match.group(2).strip()
         return None
 
@@ -700,7 +716,7 @@ class DocumentParser:
                 return True
             if is_instruction(line) and len(line) <= 200:
                 # An unnumbered instruction ("Solve the following equations.") heading the items below it.
-                self.group = Group(head=self.item([line], page), q_prefixed=False)
+                self.group = Group(head=self.item([line], page), q_prefixed=False, loose=True)
                 return True
             return False
 
@@ -745,6 +761,11 @@ class DocumentParser:
             self.add_answer(group, line)
             return True
         target = group.subs[-1] if group.subs else group.head
+        if group.loose and not group.subs and len(target.text[-1]) > 250:
+            # Lesson prose after a line that only looked like an instruction (an author's note
+            # ending in ":"): not a question. Drop it and read the line normally.
+            self.group = None
+            return False
         target.text[-1] = f"{target.text[-1]} {line}".strip()
         return True
 
@@ -873,9 +894,24 @@ class DocumentParser:
     # ----------------------------------------------------------------- main loop
 
     def handle_heading(self, line: str) -> bool:
+        if self.source_type == "guide" and RE_BOARD_PAPER.match(line):
+            if self.final_paper or not self.lesson_seen:
+                return True  # the paper's running page header, or the front cover's mention
+            self.close_group()
+            self.close_region()
+            # The heading up to its year, without OCR marks around it: "BOARD'S QUESTION PAPER : JULY 2025".
+            title = re.sub(r"^\W+", "", line)
+            year = re.search(r"^.*?(?:(?:19|20)\d{2}|[१२][०-९]{3})", title)
+            self._open_region((year.group(0) if year else title).strip(" |®©°«•>{}"))
+            self.origin = "model_paper"
+            self.final_paper = True
+            return True
         if len(line) > HEADING_MAX_LEN and not RE_MODEL_PAPER.search(line[:HEADING_MAX_LEN]):
             return False
-        if RE_MODEL_PAPER.search(line) and not RE_TOP_NUM.match(line) and not re.match(r"^\W*note\b", line, re.I):
+        model_heading = RE_MODEL_PAPER.search(line) and not RE_TOP_NUM.match(line) and not re.match(r"^\W*note\b", line, re.I)
+        if model_heading and self.source_type == "guide" and not RE_MODEL_PAPER.match(re.sub(r"^\W+", "", line)):
+            model_heading = False  # "(बोर्डाची नमुना कृतिपत्रिका)" tagging a question inside a lesson
+        if model_heading:
             self.close_group()
             if self.source_type == "question_paper":
                 if self.region and not self.region.sections:
@@ -893,7 +929,7 @@ class DocumentParser:
             return True
         if self.region is not None:
             return False
-        if self.source_type == "textbook" and RE_ANSWER_KEY.match(line) and self.lesson_seen:
+        if self.source_type == "textbook" and RE_ANSWER_KEY.match(line) and self.lesson_seen and not line[:1].islower():
             self.close_group()
             self.finish_lesson()
             self.done = True
@@ -984,7 +1020,7 @@ class DocumentParser:
             if page in toc_pages or self.done:
                 continue
             known = (page_lessons or {}).get(page)
-            if known and known[0] != self.lesson_number:
+            if known and known[0] != self.lesson_number and not self.final_paper:
                 self.finish_task()
                 self.begin_lesson(*known)  # the lesson this page belongs to, from the same book in English
             position = 0
@@ -1003,7 +1039,11 @@ class DocumentParser:
                     self.pending_star = True  # the star belongs to the question below it
                     continue
                 position += 1
-                lesson = self.lesson_start(line, position) if self.source_type != "question_paper" and not page_lessons else None
+                lesson = (
+                    self.lesson_start(line, position)
+                    if self.source_type != "question_paper" and not page_lessons and not self.final_paper
+                    else None
+                )
                 if lesson:
                     self.finish_task()
                     self.begin_lesson(*lesson)

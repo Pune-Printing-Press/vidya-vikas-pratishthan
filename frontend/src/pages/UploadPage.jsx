@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Alert, Button, Card, EmptyState, Field, Segmented, SubjectInput, inputClass } from "../components/ui.jsx";
 import { api } from "../lib/api.js";
 import { BOARDS, LANGUAGES, SOURCE_TYPES, label } from "../lib/constants.js";
+import { MEDIUMS, bookLanguage } from "../lib/mediums.js";
 import { useLoad, useSubjects } from "../lib/hooks.js";
 
 const BATCH_PAGES = 20;
@@ -27,7 +28,8 @@ async function withRetry(request) {
 export default function UploadPage({ navigate }) {
   const [board, setBoard] = useState("SSC");
   const [subject, setSubject] = useState("");
-  const [language, setLanguage] = useState("en");
+  const [medium, setMedium] = useState("en");
+  const language = bookLanguage(medium, subject); // the language the PDF is read (and OCR'd) in
   const [sourceType, setSourceType] = useState("textbook");
   const [forceOcr, setForceOcr] = useState(false);
   const [file, setFile] = useState(null);
@@ -133,14 +135,12 @@ export default function UploadPage({ navigate }) {
             <Field hint="Use the same name for the English and Marathi books." label="Subject" required>
               <SubjectInput onChange={setSubject} subjects={subjects} value={subject} />
             </Field>
-            <Field label="Language of the PDF" required>
-              <select className={inputClass} onChange={(e) => setLanguage(e.target.value)} value={language}>
-                {LANGUAGES.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
+            <Field
+              hint={`Read as ${label(LANGUAGES, language)}${/english|marathi/i.test(subject) ? " (a language subject keeps its own language)" : ""}.`}
+              label="Medium"
+              required
+            >
+              <Segmented name="Medium" onChange={setMedium} options={MEDIUMS} value={medium} />
             </Field>
           </div>
           <Field label="Type of PDF" required>

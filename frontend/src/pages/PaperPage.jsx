@@ -4,6 +4,7 @@ import { Alert, Button, Card, EmptyState, Field, Segmented, inputClass } from ".
 import { api, withQuery } from "../lib/api.js";
 import { BOARDS, DIFFICULTIES, LANGUAGES, label } from "../lib/constants.js";
 import { useLoad, useSubjects } from "../lib/hooks.js";
+import { MEDIUMS, NOT_IN_MEDIUM, bankLanguage, subjectName, subjectsFor } from "../lib/mediums.js";
 import { printDocument } from "../lib/print.js";
 import { TRANSLATOR_HELP, createMarathiTranslator, translatePaper, translatorSupported } from "../lib/translate.js";
 
@@ -19,34 +20,8 @@ function Step({ number, title, children, disabled }) {
   );
 }
 
-// Marathi / Semi-English schools get each paper in English and Marathi: the questions (and the
-// Navneet answers) come from the English books and the paper page adds the Marathi translation.
-const MEDIUMS = [
-  { id: "en", label: "English" },
-  { id: "mr", label: "Marathi / Semi" },
-];
 const DEFAULT_MARKS = { easy: 1, medium: 2, hard: 4 };
-const SUBJECT_MR = {
-  English: "इंग्रजी",
-  Geography: "भूगोल",
-  "History and Political Science": "इतिहास व राज्यशास्त्र",
-  "Mathematics Part 1": "गणित भाग १",
-  "Mathematics Part 2": "गणित भाग २",
-  "Science and Technology Part 1": "विज्ञान व तंत्रज्ञान भाग १",
-  "Science and Technology Part 2": "विज्ञान व तंत्रज्ञान भाग २",
-  Marathi: "मराठी",
-  "Marathi (L.L)": "मराठी (द्वितीय/तृतीय भाषा)",
-  Hindi: "हिंदी",
-};
 
-function subjectName(subject, medium) {
-  return medium === "mr" && SUBJECT_MR[subject] ? `${SUBJECT_MR[subject]} (${subject})` : subject;
-}
-
-// The Marathi language papers come from the Marathi books; every other paper from the English ones.
-function bankLanguage(medium, subject) {
-  return medium === "mr" && /marathi|मराठी/i.test(subject) ? "mr" : "en";
-}
 
 function lessonQuestions(lesson) {
   return [...lesson.textbook, ...lesson.guide, ...(lesson.pyq || [])].filter((q) => !q.needs_figure);
@@ -68,7 +43,8 @@ function CreatePaper({ navigate }) {
   const [error, setError] = useState("");
   const subjects = useSubjects(board || "SSC");
   const language = bankLanguage(medium, subject);
-  const bilingual = medium === "mr" && language === "en";
+  // Marathi / Semi papers in English and Marathi; a language paper stays in its own language.
+  const bilingual = medium === "mr" && language === "en" && !/english|marathi|hindi|sanskrit/i.test(subject);
   const stats = useLoad(
     () => (board && subject ? api(withQuery("/question-bank", { board, subject, language })) : Promise.resolve(null)),
     [board, subject, language],
@@ -100,6 +76,7 @@ function CreatePaper({ navigate }) {
   function chooseMedium(value) {
     setMedium(value);
     setChosenLessons([]);
+    if (subject && NOT_IN_MEDIUM[value].includes(subject)) setSubject(""); // not taught in this medium
   }
 
   function toggleLesson(number) {
@@ -180,7 +157,7 @@ function CreatePaper({ navigate }) {
             <Field label={medium === "mr" ? "विषय (Subject)" : "Subject"}>
               <select className={inputClass} onChange={(e) => chooseSubject(e.target.value)} required value={subject}>
                 <option value="">{medium === "mr" ? "विषय निवडा (Select a subject)" : "Select a subject"}</option>
-                {subjects.map((item) => (
+                {subjectsFor(medium, subjects).map((item) => (
                   <option key={item} value={item}>
                     {subjectName(item, medium)}
                   </option>

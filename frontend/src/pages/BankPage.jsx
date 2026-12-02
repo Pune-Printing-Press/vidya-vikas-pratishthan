@@ -5,6 +5,7 @@ import { Alert, Button, Card, EmptyState, Field, Segmented, inputClass } from ".
 import { api, withQuery } from "../lib/api.js";
 import { BANK_PARTS, BOARDS, DIFFICULTIES, LANGUAGES, SOURCE_TYPES, label } from "../lib/constants.js";
 import { useLoad, useSubjects } from "../lib/hooks.js";
+import { MEDIUMS, bookLanguage, subjectName, subjectsFor } from "../lib/mediums.js";
 import { printDocument } from "../lib/print.js";
 
 const ALL_PARTS = BANK_PARTS.map((part) => part.id);
@@ -89,12 +90,14 @@ function SourceBank({ sourceId, navigate }) {
 function SubjectBank() {
   const [board, setBoard] = useState("SSC");
   const [subject, setSubject] = useState("");
-  const [language, setLanguage] = useState("en");
+  const [medium, setMedium] = useState("en");
   const [part, setPart] = useState("all");
   const [lessonFilter, setLessonFilter] = useState("all");
   const [printing, setPrinting] = useState(null); // {lesson, part}: one lesson being saved as its own PDF
   const subjects = useSubjects(board);
-  const chosen = subject && subjects.includes(subject) ? subject : subjects[0] || "";
+  const mediumSubjects = subjectsFor(medium, subjects);
+  const chosen = subject && mediumSubjects.includes(subject) ? subject : mediumSubjects[0] || "";
+  const language = bookLanguage(medium, chosen);
   const { data, error, loading, reload } = useLoad(
     () => (chosen ? api(withQuery("/question-bank", { board, subject: chosen, language })) : Promise.resolve(null)),
     [board, chosen, language],
@@ -134,20 +137,22 @@ function SubjectBank() {
   return (
     <div className="space-y-5">
       <Card className="print:hidden">
-        <div className="grid gap-4 md:grid-cols-[auto_minmax(0,1fr)_auto] md:items-end">
+        <div className="grid gap-4 md:grid-cols-[auto_auto_minmax(0,1fr)] md:items-end">
           <Field label="Board">
             <Segmented name="Board" onChange={setBoard} options={BOARDS.map(({ id, label }) => ({ id, label }))} value={board} />
           </Field>
-          <Field label="Subject">
-            <select className={inputClass} disabled={!subjects.length} onChange={(e) => setSubject(e.target.value)} value={chosen}>
-              {!subjects.length && <option>No subjects uploaded</option>}
-              {subjects.map((item) => (
-                <option key={item}>{item}</option>
+          <Field label="Medium">
+            <Segmented name="Medium" onChange={setMedium} options={MEDIUMS} value={medium} />
+          </Field>
+          <Field label={medium === "mr" ? "विषय (Subject)" : "Subject"}>
+            <select className={inputClass} disabled={!mediumSubjects.length} onChange={(e) => setSubject(e.target.value)} value={chosen}>
+              {!mediumSubjects.length && <option>No subjects uploaded</option>}
+              {mediumSubjects.map((item) => (
+                <option key={item} value={item}>
+                  {subjectName(item, medium)}
+                </option>
               ))}
             </select>
-          </Field>
-          <Field label="Language">
-            <Segmented name="Language" onChange={setLanguage} options={LANGUAGES} value={language} />
           </Field>
         </div>
         {data && (
