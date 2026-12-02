@@ -5,8 +5,7 @@ import { DifficultyBadge } from "./ui.jsx";
 const PRINT_WIDTH = "180mm";
 const PAGE_HEIGHT = (265 * 96) / 25.4; // px
 const MIN_ZOOM = 0.7; // smallest text still comfortable to read
-const MAX_ZOOM = 1.25; // beyond this, a short paper gets more space between questions instead
-const MAX_GAP = 320; // px between questions
+const MAX_ZOOM = 1; // normal text size: a short paper ends early instead of being stretched
 
 /**
  * Scales the paper (CSS zoom) so it fills `pages` A4 pages: larger text when there are few
@@ -57,9 +56,9 @@ function useFitToPages(pages, deps) {
     };
     let zoom = MIN_ZOOM;
     let gap = 0;
+    // Compact spacing always; text shrinks only as far as needed to keep the whole paper within its pages.
     if (fits(MAX_ZOOM, 0)) {
-      zoom = MAX_ZOOM; // a short paper: spread the questions over all the pages
-      gap = fits(MAX_ZOOM, MAX_GAP) ? MAX_GAP : search((g) => fits(MAX_ZOOM, g), 0, MAX_GAP);
+      zoom = MAX_ZOOM;
     } else if (fits(MIN_ZOOM, 0)) {
       zoom = search((z) => fits(z, 0), MIN_ZOOM, MAX_ZOOM);
     }
@@ -96,7 +95,7 @@ export default function PaperDocument({ paper, content, language, showDifficulty
         <p className={`mx-auto mb-4 text-center text-xs print:hidden ${fit.pages > paper.pages ? "font-medium text-red-600" : "text-slate-500"}`}>
           {fit.pages > paper.pages
             ? `This paper needs ${fit.pages} pages even with small text (planned: ${paper.pages}). Remove some questions or choose fewer lessons.`
-            : `Laid out for ${paper.pages} A4 pages (text size ${Math.round(fit.zoom * 100)}%).`}
+            : `The whole paper fits on ${fit.pages} of its ${paper.pages} A4 pages${fit.zoom < 1 ? ` (text at ${Math.round(fit.zoom * 100)}%)` : ""}.`}
         </p>
       )}
       <div ref={fitRef} style={paper.pages ? { width: PRINT_WIDTH, margin: "0 auto" } : undefined}>

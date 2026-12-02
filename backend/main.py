@@ -680,10 +680,10 @@ def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="The easy, medium and difficult percentages must add up to 100.")
     spec = bank.paper_spec(request.paper_type, request.subject)
     questions = bank.for_papers(load_bank(request.board, request.subject, request.language))
-    if not bank.is_language_subject(request.subject):
-        # Longer "questions" outside the language papers are nearly always two OCR'd columns run
-        # together; they stay in the bank (to be fixed there) but are left out of papers.
-        questions = [q for q in questions if len(q.get("text", "")) <= 500]
+    # Longer "questions" are nearly always OCR'd columns run together (a language paper's passage
+    # question is allowed more); they stay in the bank (to be fixed there) but are left out of papers.
+    longest = (900 if request.language == "mr" else 1200) if bank.is_language_subject(request.subject) else 500  # Devanagari lines are taller
+    questions = [q for q in questions if len(q.get("text", "")) <= longest]
     if not questions:
         raise HTTPException(
             status_code=404,

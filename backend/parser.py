@@ -677,6 +677,10 @@ class DocumentParser:
 
     def handle_item_line(self, line: str, page: int) -> bool:
         """Returns True if the line was consumed as part of a question."""
+        if self.source_type == "guide" and re.match(rf"^[*✱]\s*(?:\(\s*{NUM}\s*\)|{NUM}\s*[.)])", line):
+            # Navneet stars important questions: "*(2) How are Brazil and India different ...".
+            line = re.sub(r"^[*✱]\s*", "", line)
+            self.pending_star = True
         q_head = RE_Q_HEAD.match(line)
         section_head = RE_SECTION_HEAD.match(line)
         top = RE_TOP_NUM.match(line)
