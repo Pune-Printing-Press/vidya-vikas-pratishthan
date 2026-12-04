@@ -23,6 +23,31 @@ class BankTests(unittest.TestCase):
         self.assertEqual(bank.text_key("(a) Define work."), bank.text_key("Define work"))
         self.assertEqual(bank.text_key("२ + ३ = ?"), bank.text_key("2 + 3 = ?"))
 
+    def test_answer_matcher_returns_exact_answer_and_rejects_weak_match(self):
+        guide = [
+            {
+                "text": "What is the difference between mass and weight?",
+                "text_key": bank.text_key("What is the difference between mass and weight?"),
+                "answer": "Mass is matter; weight is force.",
+                "lesson_number": "1",
+            },
+            {
+                "text": "What is the difference between speed and velocity?",
+                "answer": "Wrong but nearby answer.",
+                "lesson_number": "1",
+            },
+        ]
+        matcher = bank.AnswerMatcher(guide)
+        exact = {
+            "text": "What is the difference between mass and weight?",
+            "text_key": bank.text_key("What is the difference between mass and weight?"),
+            "lesson_number": "1",
+        }
+        self.assertEqual(matcher.find(exact), "Mass is matter; weight is force.")
+
+        weak = {"text": "Explain gravity and universal force", "lesson_number": "1"}
+        self.assertEqual(matcher.find(weak), "")
+
     def test_group_by_lesson_orders_numerically_and_splits_origins(self):
         questions = [
             q("a", lesson_number="10", lesson_title="Ten", seq=1),
@@ -85,6 +110,23 @@ class BankTests(unittest.TestCase):
         self.assertEqual(result["general_instructions"], ["All compulsory"])
         self.assertEqual([x["text"] for x in result["sections"][0]["questions"]], ["एक", "Two"])
         self.assertEqual(result["sections"][0]["instructions"], "Answer")
+
+    def test_pattern_sections_never_overfill_model_paper_slots(self):
+        pattern = {
+            "sections": [
+                {"title": "Q.1", "question_type": "mcq", "question_count": 1, "marks_per_question": 1},
+                {"title": "Q.2", "question_type": "short_answer", "question_count": 1, "marks_per_question": 2},
+            ]
+        }
+        selected = [
+            q("m1", "easy", question_type="mcq"),
+            q("m2", "easy", question_type="mcq"),
+            q("s1", "medium", question_type="short_answer"),
+            q("s2", "medium", question_type="short_answer"),
+        ]
+        sections = bank.pattern_sections(selected, pattern)
+        self.assertEqual([len(section["questions"]) for section in sections], [1, 1])
+        self.assertEqual(bank.total_marks(sections), 3)
 
 
 if __name__ == "__main__":

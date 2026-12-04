@@ -297,16 +297,15 @@ class AnswerMatcher:
         words = _words(question["text"])
         if len(words) < 3:
             return ""
-        best, best_score = "", 0.0
+        best, best_score, best_lesson_match = "", 0.0, False
         for entry_words, lesson, answer in self.entries:
             overlap = len(words & entry_words)
             if not overlap:
                 continue
             score = overlap / len(words | entry_words)
-            if lesson and lesson == question.get("lesson_number"):
-                score += 0.05
-            if score > best_score:
-                best, best_score = answer, score
+            lesson_match = bool(lesson and lesson == question.get("lesson_number"))
+            if (score, lesson_match) > (best_score, best_lesson_match):
+                best, best_score, best_lesson_match = answer, score, lesson_match
         return best if best_score >= minimum else ""
 
 
@@ -383,7 +382,13 @@ def pattern_sections(
             leftover.append(question)
     for question in leftover:
         wanted = marks_for(question)
-        slot = min(slots, key=lambda s: (abs((s["marks"] or wanted) - wanted), len(s["questions"]) >= s["room"]))
+        available = [s for s in slots if len(s["questions"]) < s["room"]]
+        if not available:
+            break
+        slot = min(
+            available,
+            key=lambda s: (abs((s["marks"] or wanted) - wanted), len(s["questions"])),
+        )
         slot["questions"].append(question)
 
     prefix = "प्र." if language == "mr" else "Q."
