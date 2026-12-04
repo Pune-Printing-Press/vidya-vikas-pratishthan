@@ -143,11 +143,11 @@ RE_TASK_SUB = re.compile(
 
 
 def clean_answer(lines: List[str]) -> str:
-    """A guide's whole answer text, without page headers and footers (at most 5000 characters)."""
+    """A guide's whole answer text, without page headers and footers."""
     text = "\n".join(line for line in lines if line.strip())
     text = RE_GUIDE_HEADER.sub("", text)
     text = re.sub(r"[ \t]{2,}", " ", text).strip(" :-–")
-    return text[:5000]
+    return text
 
 
 def needs_figure(question_type: str, text: str) -> bool:
@@ -791,7 +791,7 @@ class DocumentParser:
     @staticmethod
     def add_answer(group: Group, line: str) -> None:
         target = group.answer_target
-        if target is not None and line.strip() and sum(len(part) for part in target.answer) < 5000:
+        if target is not None and line.strip():
             target.answer.append(line.strip())
 
     # ----------------------------------------------------------------- map / graph activities

@@ -797,7 +797,7 @@ def read_paper(paper_id: str) -> Dict[str, Any]:
 class TranslatedQuestion(BaseModel):
     id: str
     text: str = Field(max_length=5000)
-    answer: str = Field("", max_length=12000)
+    answer: str = Field("", max_length=100_000)  # answers have no length limit
 
 
 class TranslatedSection(BaseModel):
