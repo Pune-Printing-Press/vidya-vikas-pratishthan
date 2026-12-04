@@ -130,6 +130,9 @@ def load_bank(board: str, subject: str, language: str) -> List[Dict[str, Any]]:
 
 
 def find_pattern(board: str, subject: str, language: str) -> Optional[Dict[str, Any]]:
+    subject_key = bank.subject_key(subject)
+    if subject_key == "english" or subject_key.startswith("english ") or subject_key.endswith(" english"):
+        return None
     try:
         patterns = list(
             get_database()["patterns"].find(subject_filter(board, subject), {"_id": 0}).sort("created_at", DESCENDING)
@@ -622,10 +625,18 @@ def create_paper(request: PaperCreate) -> Dict[str, Any]:
         duration = request.duration_minutes or pattern.get("duration_minutes") or 0
         note = None
     else:
-        sections = bank.simple_sections(selected, request.language)
+        sections = (
+            bank.language_sections(selected, request.language, subject)
+            if bank.is_language_subject(subject) and (request.duration_minutes or 0) >= 180
+            else bank.simple_sections(selected, request.language)
+        )
         general_instructions = []
         duration = request.duration_minutes
-        note = "No model question paper is saved for this subject, so questions are grouped by difficulty."
+        note = (
+            "No model question paper is saved for this subject, so the Maharashtra 80-mark language-paper section format is used."
+            if bank.is_language_subject(subject) and duration >= 180
+            else "No model question paper is saved for this subject, so questions are grouped by difficulty."
+        )
     general_instructions = general_instructions or (
         ["सर्व प्रश्न सोडवणे आवश्यक आहे.", "उजवीकडील अंक पूर्ण गुण दर्शवितात."]
         if marathi
@@ -709,7 +720,11 @@ def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
         sections = bank.pattern_sections(selected, pattern, request.language, keep_marks=True)
         general_instructions = pattern.get("general_instructions") or []
     else:
-        sections = bank.simple_sections(selected, request.language)
+        sections = (
+            bank.language_sections(selected, request.language, subject)
+            if spec["marks"] == 80
+            else bank.simple_sections(selected, request.language)
+        )
         general_instructions = []
     general_instructions = general_instructions or (
         ["सर्व प्रश्न सोडवणे आवश्यक आहे.", "उजवीकडील अंक पूर्ण गुण दर्शवितात."]

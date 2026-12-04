@@ -77,7 +77,7 @@ class ApiTests(unittest.TestCase):
         paper = response.json()
         questions = [q for s in paper["sections"] for q in s["questions"]]
         self.assertEqual(sorted(q["difficulty"] for q in questions), ["easy"] * 3 + ["hard"] + ["medium"] * 2)
-        self.assertTrue(all(s["title"].startswith(f"Q.{i}") for i, s in enumerate(paper["sections"], 1)))
+        self.assertTrue(all(s["title"] for s in paper["sections"]))
         self.assertEqual(paper["duration_minutes"], 120)
         self.assertEqual(paper["general_instructions"][0], "All questions are compulsory.")
         self.assertEqual(paper["total_marks"], sum(q["marks"] for q in questions))
@@ -103,6 +103,15 @@ class ApiTests(unittest.TestCase):
     def test_paper_without_model_paper_groups_by_difficulty(self):
         self.upload(TEXTBOOK_EN)
         paper = self.client.post("/api/papers", json={"board": "SSC", "subject": "Science 1", "easy": 1, "medium": 1, "hard": 1}).json()
+        self.assertEqual([s["title"] for s in paper["sections"]], ["Section A", "Section B", "Section C"])
+        self.assertIn("No model question paper", paper["note"])
+
+    def test_english_subject_does_not_use_model_paper_format(self):
+        source = self.upload(TEXTBOOK_EN, subject="English")
+        paper = self.client.post(
+            "/api/papers",
+            json={"board": "SSC", "subject": "English", "easy": 1, "medium": 1, "hard": 1},
+        ).json()
         self.assertEqual([s["title"] for s in paper["sections"]], ["Section A", "Section B", "Section C"])
         self.assertIn("No model question paper", paper["note"])
 

@@ -88,7 +88,7 @@ class BankTests(unittest.TestCase):
         self.assertEqual(
             [(s["title"], [x["id"] for x in s["questions"]]) for s in sections],
             [
-                ("Q.1 Choose the correct alternative", ["m1", "m2"]),
+                ("Q.1 (A) Choose the correct alternative.", ["m1", "m2"]),
                 ("Q.2 Fill in the blanks", ["m3"]),
                 ("Q.3 Answer the following", ["s1"]),
                 ("Q.4 Answer in detail", ["l1"]),
@@ -96,7 +96,28 @@ class BankTests(unittest.TestCase):
         )
         self.assertEqual(bank.total_marks(sections), 1 + 1 + 1 + 2 + 5)
         marathi = bank.pattern_sections(selected[:1], pattern, "mr")
-        self.assertEqual(marathi[0]["title"], "प्र.1 Choose the correct alternative")
+        self.assertEqual(marathi[0]["title"], "Q.1 (A) Choose the correct alternative.")
+
+    def test_language_sections_use_maharashtra_80_mark_format(self):
+        selected = [q(f"q{i}", difficulty=("easy", "medium", "hard")[i % 3]) for i in range(8)]
+        english = bank.language_sections(selected, "en", "English (H.L)")
+        self.assertEqual(
+            [section["title"] for section in english],
+            [
+                "SECTION I: PROSE",
+                "SECTION II: POETRY",
+                "SECTION III: WRITING SKILLS",
+                "SECTION IV: LITERARY GENRE - NOVEL",
+            ],
+        )
+        marathi = bank.language_sections(selected, "mr", "Marathi (H.L)")
+        self.assertEqual([section["title"] for section in marathi[:5]], [
+            "विभाग I: गद्य उतारा",
+            "विभाग II: व्याकरण आणि भाषा",
+            "विभाग III: कविता",
+            "विभाग IV: निबंधलेखन",
+            "विभाग V: पत्रलेखन",
+        ])
 
     def test_apply_translation_keeps_untranslated_text(self):
         paper = {
@@ -125,8 +146,9 @@ class BankTests(unittest.TestCase):
             q("s2", "medium", question_type="short_answer"),
         ]
         sections = bank.pattern_sections(selected, pattern)
-        self.assertEqual([len(section["questions"]) for section in sections], [1, 1])
-        self.assertEqual(bank.total_marks(sections), 3)
+        self.assertEqual([len(section["questions"]) for section in sections], [1, 1, 2])
+        self.assertEqual([x["id"] for x in sections[-1]["questions"]], ["m2", "s2"])
+        self.assertEqual(bank.total_marks(sections), 6)
 
 
 if __name__ == "__main__":

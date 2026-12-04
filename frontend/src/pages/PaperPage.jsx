@@ -7,6 +7,7 @@ import { useLoad, useSubjects } from "../lib/hooks.js";
 import { MEDIUMS, NOT_IN_MEDIUM, bankLanguage, subjectName, subjectsFor } from "../lib/mediums.js";
 import { printDocument } from "../lib/print.js";
 import { TRANSLATOR_HELP, createMarathiTranslator, translatePaper, translatorSupported } from "../lib/translate.js";
+import { downloadPaperAsWord } from "../lib/docx.js";
 
 function Step({ number, title, children, disabled }) {
   return (
@@ -397,6 +398,20 @@ function ViewPaper({ paperId, navigate, note }) {
             }
           >
             {doc === "answers" ? "Download answer key" : "Download PDF"}
+          </Button>
+          <Button
+            onClick={() =>
+              downloadPaperAsWord({
+                paper,
+                content,
+                language: shown,
+                showDifficulty,
+                answerKey: doc === "answers",
+              })
+            }
+            variant="secondary"
+          >
+            {doc === "answers" ? "Download answer key (Word)" : "Download Word"}
           </Button>
         </div>
       </div>

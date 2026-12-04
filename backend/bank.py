@@ -331,6 +331,66 @@ def simple_sections(selected: List[Dict[str, Any]], language: str = "en") -> Lis
     return sections
 
 
+def language_sections(selected: List[Dict[str, Any]], language: str = "en", subject: str = "") -> List[Dict[str, Any]]:
+    """Fallback layout for 80-mark language papers, based on Maharashtra board formats.
+
+    English is laid out as four prose/poetry/writing/literary sections plus the
+    separately numbered novel section used by the HSC English paper. Marathi
+    and other language papers use their five/six broad board sections.
+    """
+    english = bool(re.search(r"english|इंग्रजी", subject or "", re.IGNORECASE))
+    if english:
+        # Compact layout matching J-801 (HSC English): prose, poetry,
+        # writing skills and novel/literary genre.
+        names = [
+            ("SECTION I: PROSE", "Reading for comprehension, language study, summary and mind mapping."),
+            ("SECTION II: POETRY", "Poetry and appreciation."),
+            ("SECTION III: WRITING SKILLS", "Attempt the activities as instructed."),
+            ("SECTION IV: LITERARY GENRE - NOVEL", "Complete the activities as instructed."),
+        ]
+        if language == "mr":
+            names = [
+                ("विभाग I: गद्य", "बोध, भाषा अभ्यास, सारांश आणि मननचित्र."),
+                ("विभाग II: कविता", "काव्यवाचन आणि आस्वाद."),
+                ("विभाग III: लेखन कौशल्य", "सूचनांनुसार कृती पूर्ण करा."),
+                ("विभाग IV: साहित्यप्रकार - कादंबरी", "सूचनांनुसार कृती पूर्ण करा."),
+            ]
+    else:
+        names = [
+            (("विभाग I: गद्य उतारा" if language == "mr" else "SECTION I: READING"),
+             ("गद्य उताऱ्यावर आधारित कृती पूर्ण करा." if language == "mr" else "Complete the activities based on the passage.")),
+            (("विभाग II: व्याकरण आणि भाषा" if language == "mr" else "SECTION II: LANGUAGE"),
+             ("व्याकरण आणि भाषाभ्यास पूर्ण करा." if language == "mr" else "Complete the language and grammar activities.")),
+            (("विभाग III: कविता" if language == "mr" else "SECTION III: POETRY"),
+             ("काव्यवाचन आणि आस्वाद." if language == "mr" else "Complete the poetry activities.")),
+            (("विभाग IV: निबंधलेखन" if language == "mr" else "SECTION IV: WRITING"),
+             ("सूचनांनुसार लेखन कृती पूर्ण करा." if language == "mr" else "Complete the composition activities.")),
+            (("विभाग V: पत्रलेखन" if language == "mr" else "SECTION V: LETTER / COMPOSITION"),
+             ("सूचनांनुसार पत्र अथवा निबंध लिहा." if language == "mr" else "Write the letter or composition as instructed.")),
+        ]
+
+    if not selected:
+        return []
+    parts = max(1, min(len(names), len(selected)))
+    bucket_sizes = [len(selected) // parts + (1 if index < len(selected) % parts else 0) for index in range(parts)]
+    sections = []
+    offset = 0
+    for index, (title, instructions) in enumerate(names[:parts]):
+        size = bucket_sizes[index]
+        questions = selected[offset:offset + size]
+        offset += size
+        sections.append({
+            "title": title,
+            "instructions": instructions,
+            "questions": [_paper_question(q, marks_for(q)) for q in questions],
+        })
+    if offset < len(selected):
+        sections[-1]["questions"].extend(
+            [_paper_question(q, marks_for(q)) for q in selected[offset:]]
+        )
+    return sections
+
+
 _SECTION_PREFIX = re.compile(r"^\s*(?:(?:q|que|प्र|प्रश्न)\s*\.?\s*[0-9०-९]{1,3}\s*[.):]?\s*)?(?:\(?[A-Fअ-ई]\)\s*)?", re.I)
 _DEFAULT_TITLES = {
     "mcq": "Choose the correct alternative",
@@ -380,31 +440,45 @@ def pattern_sections(
             slot["questions"].append(question)
         else:
             leftover.append(question)
+    overflow = []
     for question in leftover:
         wanted = marks_for(question)
         available = [s for s in slots if len(s["questions"]) < s["room"]]
         if not available:
-            break
-        slot = min(
-            available,
-            key=lambda s: (abs((s["marks"] or wanted) - wanted), len(s["questions"])),
-        )
+            overflow.append(question)
+            continue
+        slot = min(available, key=lambda s: (abs((s["marks"] or wanted) - wanted), len(s["questions"])))
         slot["questions"].append(question)
 
     prefix = "प्र." if language == "mr" else "Q."
     sections = []
-    for slot in slots:
+    for slot_index, slot in enumerate(slots):
         if not slot["questions"]:
             continue
-        title = _SECTION_PREFIX.sub("", slot["title"]).strip(" .:") or _DEFAULT_TITLES.get(slot["type"], "Answer the following")
+        source_title = slot["title"].strip()
+        if source_title:
+            title = source_title
+        else:
+            title = f"{prefix}{slot_index + 1} {_DEFAULT_TITLES.get(slot['type'], 'Answer the following')}"
         sections.append(
             {
-                "title": f"{prefix}{len(sections) + 1} {title}",
+                "title": title,
                 "instructions": slot["instructions"],
                 # keep_marks: the paper's total is fixed, so each question keeps the marks it was picked with.
                 "questions": [
                     _paper_question(q, marks_for(q) if keep_marks else (slot["marks"] or marks_for(q)))
                     for q in slot["questions"]
+                ],
+            }
+        )
+    if overflow:
+        sections.append(
+            {
+                "title": "प्र. अधिक प्रश्न" if language == "mr" else "Additional questions",
+                "instructions": "",
+                "questions": [
+                    _paper_question(question, marks_for(question) if keep_marks else marks_for(question))
+                    for question in overflow
                 ],
             }
         )

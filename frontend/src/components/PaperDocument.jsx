@@ -174,6 +174,12 @@ export default function PaperDocument({
           paper.pages ? { width: PRINT_WIDTH, margin: "0 auto" } : undefined
         }
       >
+        {paper.pages > 0 && (
+          <div className="mb-3 flex justify-between text-xs font-semibold uppercase tracking-[0.08em] text-slate-700">
+            <span>Seat No. __________________</span>
+            <span>{paper.pages ? `(Pages ${paper.pages})` : ""}</span>
+          </div>
+        )}
         <header className="text-center" data-block="">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
             {paper.board} · {paper.subject}
