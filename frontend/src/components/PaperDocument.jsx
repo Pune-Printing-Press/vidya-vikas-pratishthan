@@ -319,6 +319,12 @@ export function AnswerKeyDocument({ paper, content, language }) {
       className="print-area mx-auto max-w-3xl bg-white px-6 py-8 sm:px-10 print:max-w-none print:p-0"
       lang={language}
     >
+      {paper.pages > 0 && (
+        <div className="mb-3 flex justify-between text-xs font-semibold uppercase tracking-[0.08em] text-slate-700">
+          <span>{language === "mr" ? "आसन क्रमांक: __________________" : "Seat No. __________________"}</span>
+          <span>{language === "mr" ? `पाने: ${paper.pages}` : `(Pages ${paper.pages})`}</span>
+        </div>
+      )}
       <header className="border-b-2 border-slate-900 pb-3 text-center">
         <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
           {paper.board} · {paper.subject}
@@ -336,44 +342,49 @@ export function AnswerKeyDocument({ paper, content, language }) {
             .join(" · ")}
         </p>
       </header>
-      {content.sections.map((section, sectionIndex) => (
-        <section className="mt-6" key={`${section.title}-${sectionIndex}`}>
-          <h2 className="break-after-avoid text-base font-bold text-slate-900">
-            {section.title}
-          </h2>
-          <ol className="mt-2 space-y-3">
-            {section.questions.map((question) => {
-              number += 1;
-              const answer = question.answer || original.get(question.id);
-              return (
-                <li
-                  className="flex gap-3 break-inside-avoid text-[15px] leading-7"
-                  key={question.id}
-                >
-                  <span className="w-7 shrink-0 text-right font-semibold">
-                    {number}.
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm text-slate-500">
-                      {question.text.split("\n")[0].slice(0, 140)}
-                    </p>
-                    {answer ? (
-                      <p className="whitespace-pre-line text-slate-900">
-                        {answer}
-                      </p>
-                    ) : (
-                      <p className="italic text-slate-400">{k.missing}</p>
-                    )}
-                  </div>
-                  <span className="shrink-0 text-sm text-slate-600">
-                    ({question.marks} {question.marks === 1 ? t.m1 : t.m})
-                  </span>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-      ))}
+      {content.sections.map((section, sectionIndex) => {
+        const sectionMarks = section.questions.reduce((sum, question) => sum + question.marks, 0);
+        return (
+            <section className="mt-6" key={`${section.title}-${sectionIndex}`}>
+              <div className="flex items-baseline justify-between border-b border-slate-300 pb-1">
+                <h2 className="break-after-avoid text-base font-bold text-slate-900">
+                  {section.title}
+                </h2>
+                <span className="shrink-0 text-sm font-semibold text-slate-700">[{sectionMarks}]</span>
+              </div>
+              {section.instructions && (
+                <p className="mt-1 text-sm italic text-slate-600">{section.instructions}</p>
+              )}
+              <ol className="mt-3 space-y-4">
+                {section.questions.map((question) => {
+                  number += 1;
+                  const answer = question.answer || original.get(question.id);
+                  return (
+                    <li
+                      className="flex gap-3 break-inside-avoid text-[15px] leading-7"
+                      key={question.id}
+                    >
+                      <span className="w-8 shrink-0 text-right font-semibold">
+                        {number}.
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="whitespace-pre-line font-medium text-slate-800">
+                          {question.text}
+                        </p>
+                        <p className="mt-1 whitespace-pre-line rounded-md bg-slate-50 px-3 py-2 text-slate-900 ring-1 ring-slate-200">
+                          {answer ? answer : <span className="italic text-slate-400">{k.missing}</span>}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-sm font-medium text-slate-600">
+                        ({question.marks} {question.marks === 1 ? t.m1 : t.m})
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+        );
+      })}
     </article>
   );
 }

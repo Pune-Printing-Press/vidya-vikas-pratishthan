@@ -1,4 +1,15 @@
-import { AlignmentType, Document, Packer, Paragraph, TextRun } from "docx";
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  Packer,
+  Paragraph,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from "docx";
 
 function safeFileName(title) {
   return title.replace(/[\\/:*?"<>|]+/g, "-").trim();
@@ -21,6 +32,7 @@ function textParagraph(text, options = {}) {
     text: line,
     spacing: { after: index === lines.length - 1 ? options.after ?? 160 : 80 },
     alignment: options.alignment,
+    keepNext: options.keepNext,
   }));
 }
 
@@ -116,10 +128,17 @@ export async function downloadPaperAsWord({ paper, content, language, showDiffic
   let number = 0;
 
   content.sections.forEach((section) => {
+    const sectionMarks = section.questions.reduce((sum, question) => sum + question.marks, 0);
     children.push(new Paragraph({
-      text: section.title,
-      bold: true,
+      children: [
+        new TextRun({ text: section.title, bold: true, size: 26 }),
+        new TextRun({ text: `  [${sectionMarks}]`, bold: true, size: 22, color: "475569" }),
+      ],
       spacing: { before: 220, after: 80 },
+      keepNext: true,
+      border: {
+        bottom: { style: BorderStyle.SINGLE, size: 6, color: "CBD5E1" },
+      },
     }));
     if (section.instructions) {
       children.push(new Paragraph({
@@ -132,12 +151,56 @@ export async function downloadPaperAsWord({ paper, content, language, showDiffic
     section.questions.forEach((question) => {
       number += 1;
       if (answerKey) {
-        children.push(...textParagraph(`${number}. ${question.text.split("\n")[0].slice(0, 140)}`, { after: 40 }));
         const answer = question.answer || original.get(question.id);
         const missing = language === "mr"
           ? "नवनीत मार्गदर्शकात उत्तर सापडले नाही."
           : "Answer not found in the Navneet guide.";
-        children.push(...textParagraph(answer || missing, { after: 160 }));
+        const markText = language === "mr"
+          ? `(${question.marks} गुण)`
+          : `(${question.marks} ${question.marks === 1 ? "mark" : "marks"})`;
+        children.push(
+          new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            borders: {
+              top: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+              bottom: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+              left: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+              right: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+              insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+              insideVertical: { style: BorderStyle.SINGLE, size: 4, color: "E2E8F0" },
+            },
+            rows: [
+              new TableRow({
+                cantSplit: true,
+                children: [
+                  new TableCell({
+                    width: { size: 7, type: WidthType.PERCENTAGE },
+                    children: [...textParagraph(`${number}.`, { after: 0 })],
+                    margins: { top: 100, bottom: 100, left: 100, right: 100 },
+                  }),
+                  new TableCell({
+                    width: { size: 78, type: WidthType.PERCENTAGE },
+                    children: [
+                      ...textParagraph(question.text, { after: 80 }),
+                      ...textParagraph(answer || missing, { after: 0 }),
+                    ],
+                    margins: { top: 100, bottom: 100, left: 100, right: 100 },
+                    shading: { fill: "F8FAFC" },
+                  }),
+                  new TableCell({
+                    width: { size: 15, type: WidthType.PERCENTAGE },
+                    children: [new Paragraph({
+                      children: [new TextRun({ text: markText, bold: true, color: "475569", size: 20 })],
+                      alignment: AlignmentType.RIGHT,
+                    })],
+                    margins: { top: 100, bottom: 100, left: 100, right: 100 },
+                  }),
+                ],
+              }),
+            ],
+          }),
+          new Paragraph({ text: "", spacing: { after: 80 } }),
+        );
       } else {
         const markText = language === "mr"
           ? `${question.marks} गुण`
@@ -158,7 +221,16 @@ export async function downloadPaperAsWord({ paper, content, language, showDiffic
 
   const document = new Document({
     sections: [{
-      properties: {},
+      properties: {
+        page: {
+          margin: {
+            top: 900,
+            right: 900,
+            bottom: 900,
+            left: 900,
+          },
+        },
+      },
       children,
     }],
   });
