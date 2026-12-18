@@ -10,6 +10,8 @@ import {
   TextRun,
   WidthType,
 } from "docx";
+import { SUBJECT_MR } from "./mediums.js";
+import { gradeLabel } from "./constants.js";
 
 function safeFileName(title) {
   return title.replace(/[\\/:*?"<>|]+/g, "-").trim();
@@ -39,43 +41,93 @@ function textParagraph(text, options = {}) {
 function duration(minutes, language) {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  const hourText = language === "mr" ? "तास" : "hrs";
-  const minuteText = language === "mr" ? "मिनिटे" : "min";
+  const hourText = language === "mr" ? "तास" : "Hours";
+  const minuteText = language === "mr" ? "मिनिटे" : "Minutes";
   return [
     hours ? `${hours} ${hourText}` : "",
     rest ? `${rest} ${minuteText}` : "",
   ].filter(Boolean).join(" ");
 }
 
+function isLanguageSubject(subject) {
+  return /english|marathi|hindi|sanskrit|इंग्रजी|मराठी|हिंदी|संस्कृत/i.test(
+    subject || "",
+  );
+}
+
 function addHeader(children, paper, content, language, answerKey) {
-  const keyText = language === "mr" ? "उत्तरसूची" : "Answer key";
-  if (paper.pages > 0) {
-    children.push(new Paragraph({
-      children: [
-        new TextRun({ text: language === "mr" ? "आसन क्रमांक: __________________" : "Seat No. __________________", size: 20 }),
-        new TextRun({ text: `\t${language === "mr" ? "पाने" : "Pages"}: ${paper.pages}`, size: 20 }),
-      ],
-      spacing: { after: 100 },
-    }));
+  const marathi = language === "mr";
+  const border = { style: BorderStyle.SINGLE, size: 10, color: "000000" };
+  const borders = {
+    top: border,
+    bottom: border,
+    left: border,
+    right: border,
+    insideHorizontal: border,
+    insideVertical: border,
+  };
+  const paragraph = (text, { bold = false, size = 22, alignment } = {}) =>
+    new Paragraph({
+      children: [new TextRun({ text, bold, size, font: "Times New Roman" })],
+      alignment,
+      spacing: { after: 0 },
+    });
+  const leftLines = [
+    paragraph(gradeLabel(paper.grade, { language: marathi ? "mr" : "en", paper: true }), { bold: true }),
+    paragraph(marathi ? "बैठक क्र. : ________" : "Seat No. : ________"),
+    paragraph(marathi ? "दिनांक : ________" : "Date : ________"),
+  ];
+  const subject =
+    marathi ? SUBJECT_MR[paper.subject] || paper.subject : paper.subject;
+  const centerLines = [];
+  if (isLanguageSubject(paper.subject)) {
+    centerLines.push(
+      paragraph(marathi ? "कृतिपत्रिका" : "Activity Sheet", { size: 18 }),
+    );
   }
+  centerLines.push(
+    paragraph(content.title, { bold: true, size: 30, alignment: AlignmentType.CENTER }),
+    paragraph(subject, { bold: true, size: 24, alignment: AlignmentType.CENTER }),
+  );
+  const rightLines = [
+    paragraph(
+      answerKey
+        ? marathi ? "उत्तरसूची" : "Answer key"
+        : marathi ? "सराव प्रश्नपत्रिका" : "Practice Paper",
+      { bold: true, alignment: AlignmentType.RIGHT },
+    ),
+    paragraph(
+      `${marathi ? "वेळ" : "Time"} : ${duration(paper.duration_minutes, language)}`,
+      { alignment: AlignmentType.RIGHT },
+    ),
+    paragraph(
+      `${marathi ? "एकूण गुण" : "Total Marks"} : ${paper.total_marks}`,
+      { bold: true, alignment: AlignmentType.RIGHT },
+    ),
+  ];
+  const cell = (lines, width) =>
+    new TableCell({
+      width: { size: width, type: WidthType.PERCENTAGE },
+      children: lines,
+      margins: { top: 100, bottom: 100, left: 120, right: 120 },
+    });
   children.push(
-    new Paragraph({
-      children: [new TextRun({
-        text: `${paper.board} · ${paper.subject}`,
-        size: 20,
-        color: "64748B",
-      })],
-      alignment: AlignmentType.CENTER,
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      columnWidths: [2500, 5000, 2500],
+      borders,
+      rows: [
+        new TableRow({
+          cantSplit: true,
+          children: [
+            cell(leftLines, 25),
+            cell(centerLines, 50),
+            cell(rightLines, 25),
+          ],
+        }),
+      ],
     }),
-    new Paragraph({
-      children: [new TextRun({
-        text: `${content.title}${answerKey ? ` – ${keyText}` : ""}`,
-        bold: true,
-        size: 32,
-      })],
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 160 },
-    }),
+    new Paragraph({ text: "", spacing: { after: 120 } }),
   );
 }
 
@@ -146,6 +198,40 @@ export async function downloadPaperAsWord({ paper, content, language, showDiffic
         italics: true,
         spacing: { after: 100 },
       }));
+    }
+    if (section.stimulus) {
+      const stimulusChildren = [];
+      if (section.stimulus_title) {
+        stimulusChildren.push(new Paragraph({
+          text: section.stimulus_title,
+          bold: true,
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 100 },
+        }));
+      }
+      stimulusChildren.push(...textParagraph(section.stimulus, { after: 0 }));
+      children.push(
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          borders: {
+            top: { style: BorderStyle.SINGLE, size: 6, color: "000000" },
+            bottom: { style: BorderStyle.SINGLE, size: 6, color: "000000" },
+            left: { style: BorderStyle.SINGLE, size: 6, color: "000000" },
+            right: { style: BorderStyle.SINGLE, size: 6, color: "000000" },
+          },
+          rows: [
+            new TableRow({
+              children: [
+                new TableCell({
+                  width: { size: 100, type: WidthType.PERCENTAGE },
+                  children: stimulusChildren,
+                  margins: { top: 120, bottom: 120, left: 140, right: 140 },
+                }),
+              ],
+            }),
+          ],
+        }),
+      );
     }
 
     section.questions.forEach((question) => {
@@ -220,6 +306,13 @@ export async function downloadPaperAsWord({ paper, content, language, showDiffic
   });
 
   const document = new Document({
+    styles: {
+      default: {
+        document: {
+          run: { font: "Times New Roman", size: 24 },
+        },
+      },
+    },
     sections: [{
       properties: {
         page: {

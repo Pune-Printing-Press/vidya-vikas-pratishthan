@@ -1,4 +1,4 @@
-import { DIFFICULTIES } from "../lib/constants.js";
+import { DIFFICULTIES, GRADES, gradeLabel } from "../lib/constants.js";
 
 export function Card({ title, description, actions, children, className = "" }) {
   return (
@@ -102,6 +102,18 @@ export function Alert({ tone = "error", children }) {
     <div className={`rounded-lg border px-4 py-3 text-sm leading-6 ${styles[tone]}`} role={tone === "error" ? "alert" : "status"}>
       {children}
     </div>
+  );
+}
+
+export function GradeSelect({ value, onChange, className = "" }) {
+  return (
+    <select aria-label="Standard" className={`${inputClass} ${className}`} onChange={(event) => onChange(Number(event.target.value))} value={value}>
+      {GRADES.map((grade) => (
+        <option key={grade} value={grade}>
+          {gradeLabel(grade)}
+        </option>
+      ))}
+    </select>
   );
 }
 

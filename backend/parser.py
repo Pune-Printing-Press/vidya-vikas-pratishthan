@@ -44,10 +44,13 @@ RE_TOP_NUM = re.compile(rf"^({NUM})\s*\.(?!\d)\s*(\S.*)$")  # "1. ..." (not "2.5
 RE_FIGURE_LABELS = re.compile(rf"^(?:(?:[A-Z]|\d+(?:\.\d+)?°?)\s+){{1,8}}(?=({NUM})\.\s+\S)")
 RE_FIGURE_REF = re.compile(r"\s*\bFig\.\s*\d+(?:\.\d+)?\b")
 RE_TOP_TITLE = re.compile(rf"^({NUM})\s+(\w.*)$")  # "1 Similarity" (chapter opening page)
-# "Q.1 ...", "Q1 ...", "Que. 1", "प्र. १ ...", "प्रश्न १" (not a figure label such as "Q 3.5 M")
+# "Q.1 ...", "Q1 ...", "Q 1. ...", "Que. 1", "प्र. १ ...", "प्रश्न १" (not a figure label such as "Q 3.5 M" or "Q 6 m")
 RE_Q_HEAD = re.compile(
-    rf"^(?:q\s*\.\s*|q(?=[\d०-९])|que\.?\s*|प्र\s*\.\s*|प्रश्न\s*(?:क्र\.?)?\s*)({NUM})(?!\.?[\d०-९])\s*[.):]?\s*(.*)$", re.I
+    rf"^(?:q\s*\.\s*|q(?=[\d०-९])|q\s+(?=[\d०-९]{{1,3}}\s*[.):]\s)|que\.?\s*|प्र\s*\.\s*|प्रश्न\s*(?:क्र\.?)?\s*)({NUM})(?!\.?[\d०-९])\s*[.):]?\s*(.*)$", re.I
 )
+# A boxed question number that OCR misread ("Q. E¥ Choose the correct option", "Q. (1 ] Fill in the
+# blanks", "Qa. © Answer the following"): "Q." and up to six marks that are not a word, then an instruction.
+RE_Q_HEAD_DAMAGED = re.compile(r"^\W{0,3}[A-Z]?Qa?\s*[.,]\s*(.{0,6}?)\s+([A-Z(].*)$")
 RE_SECTION_HEAD = re.compile(r"^(?:section|विभाग)\s*[-:]?\s*([A-Eअ-ई])\b\s*[:.\-–]?\s*(.*)$", re.I)
 
 def _label(body: str) -> re.Pattern:
@@ -79,6 +82,17 @@ RE_ADDITIONAL = re.compile(
     r"वस्तुनिष्ठ|सराव|उपक्रम)\s*(?:questions?|प्रश्न|कृती)",
     re.I,
 )
+# A guide's own question sections, which follow its reprint of the textbook exercise: by marks
+# ("2 MARKS QUESTIONS", "1 MARK MULTIPLE CHOICE QUESTIONS", "१ गुणाचे लघूत्तरी प्रश्न") or by name
+# ("Questions and answers", "प्रश्नोत्तरे", "Different types of questions", "सरावासाठी प्रश्नसंच").
+RE_GUIDE_SECTION = re.compile(
+    r"^\W*(?:[\d०-९½]+\s*(?:marks?|गुणांचे|गुणाचे|गुणांच्या|गुणाच्या)(?=\s).{0,30}?(?:questions?|प्रश्न|कृती)|"
+    r"questions?\s*(?:and|&)\s*answers?|प्रश्नोत्तरे|different\s+types\s+of\s+questions|प्रश्नांचे\s+प्रकार|"
+    r"multiple\s+choice\s+questions|बहुपर्यायी\s+प्रश्न|सरावासाठी\s+(?:प्रश्नसंच|प्रश्न|उदाहरणे))\W*$",
+    re.I,
+)
+# A guide's study notes before its questions: their numbered points are not questions.
+RE_GUIDE_NOTES = re.compile(r"^\W*(?:important\s+points|summary|महत्त्वाचे\s+मुद्दे|सारांश)\W*$", re.I)
 RE_MODEL_PAPER = re.compile(
     r"(?:model|sample|practice|board|specimen|activity\s*sheet|नमुना|सराव|आदर्श|मॉडेल|कृतिपत्रिका)\s*"
     r"(?:question\s*)?(?:paper|प्रश्नपत्रिका|कृतिपत्रिका)",
@@ -98,6 +112,9 @@ RE_EXERCISE_END = re.compile(
     r"चला,?\s*\S+\s*करूया|चला,?\s*शिकूया|जरा\s+आठवूया|हे\s+लक्षात\s+ठेवूया|उदा\.?\s*\(?[0-9०-९]|उकल\s*:|कृती\s*:)",
     re.I,
 )
+# The "* * *" printed where a lesson ends (only at the foot of a page: on a two-column page read
+# as one, the other column's text may follow it).
+RE_END_STARS = re.compile(r"^\*(?:\s*\*){2,}$")
 # The answer key at the back of a textbook: nothing after it is a question.
 RE_ANSWER_KEY = re.compile(r"^(?:answers?|answer\s+key|उत्तरसूची|उत्तरे)\s*[:.]?$", re.I)
 # Star marks on challenging questions (Balbharati's star prints as "ê" or "«" in the text layer).
@@ -168,6 +185,13 @@ RE_GUIDE_NOTE = re.compile(r"^\d{1,2}\.\d{1,2}\s+[A-Z][^:?]{2,60}:")
 RE_GUIDE_HEADER = re.compile(r"\s*\b\d{0,3}\s*[A-Z][A-Z &.\-]*\bDIGEST\s*:\s*(?:STANDARD|STD\.?)\s*X\b\s*\d{0,3}")
 
 RE_INSTRUCTIONS = re.compile(r"^(?:general\s+)?(?:instructions?|notes?|सूचना)\s*[:\-–]?\s*$", re.I)
+RE_PAPER_HEADER_META = re.compile(
+    r"^\W*(?:std\.?|standard|seat\s*(?:no\.?|number)|date|time|pages?|"
+    r"(?:total|max(?:imum)?\.?)\s*marks|paper\s*(?:no\.?|code)|activity\s*sheet|"
+    r"\d{2}q\d{3}[-–]1a|p\.?\s*t\.?\s*o\.?|इ\.?|इयत्ता|बैठक\s*क्र\.?|दिनांक|"
+    r"वेळ|पाने|कृतिपत्रिका)(?:\b|(?=\s|[:.]))",
+    re.I,
+)
 
 INSTRUCTION_WORDS = re.compile(
     r"(answer the following|answer in|answers? to the following|following questions|choose the|select the|"
@@ -237,6 +261,20 @@ def is_question_like(text: str) -> bool:
 def is_instruction(text: str) -> bool:
     text = split_marks(text.strip())[0]
     return "?" not in text and (bool(INSTRUCTION_WORDS.search(text)) or text.endswith(":"))
+
+
+def q_heading(line: str) -> Optional[str]:
+    """The text of a question heading ("Q.2 Give reasons :" -> "Give reasons :"), also when OCR misread
+    its boxed number; None if the line is not one."""
+    match = RE_Q_HEAD.match(line)
+    if match:
+        return match.group(2)
+    match = RE_Q_HEAD_DAMAGED.match(line)
+    if match and not re.search(r"[a-z]{2}|[ऀ-ॿ]", match.group(1)):
+        rest = re.sub(r"^\(\s*[\d०-९]{1,2}\s*\)\s*", "", match.group(2))  # "Q. (3) Choose ..." -> "Choose ..."
+        if len(rest) <= 200 and is_instruction(rest):
+            return rest
+    return None
 
 
 def split_marks(text: str) -> Tuple[str, int]:
@@ -310,6 +348,76 @@ class Region:
     duration_minutes: int = 0
     general_instructions: List[str] = field(default_factory=list)
     sections: List[Dict[str, Any]] = field(default_factory=list)
+    reading_materials: List[Dict[str, str]] = field(default_factory=list)
+
+
+RE_READING_MATERIAL = re.compile(
+    r"\bread\s+(?:the\s+)?following\s+(?P<kind>unseen\s+)?(?P<type>passage|extract|poem)\b"
+    r"|(?P<local_type>गद्यांश|उतारा|कविता)(?:\s+वाचून|\s+वाचा)?",
+    re.I,
+)
+RE_ACTIVITY_LABEL = re.compile(
+    r"\bA\s*[2-9]\s*[.)]\s*|\s\(?[2-9१-९]\s*[.)]\s*|\s\(?[आइईउऊऋ]\s*[.)]\s*",
+    re.I,
+)
+RE_READING_DIRECTIVE = re.compile(
+    r"^(?:(?:and\s+)?(?:complete|answer|do|attempt)\s+(?:the\s+)?(?:following\s+)?(?:activities|questions?)"
+    r"|(?:सर्व\s+)?(?:कृती|प्रश्न)\s+(?:पूर्ण\s+करा|सोडवा|करा|लिहा))[\s:;,.–-]*",
+    re.I,
+)
+
+
+def _reading_material(source: str) -> Optional[Dict[str, str]]:
+    """The passage or poem in one question's text, without its instructions and activities."""
+    match = RE_READING_MATERIAL.search(source)
+    if not match:
+        return None
+    match_type = match.group("type") or match.group("local_type")
+    kind = "poem" if match_type.casefold() in ("poem", "कविता") else "passage"
+    body = source[match.end():]
+    first_activity = re.search(
+        r"\bA\s*1\s*[.)]\s*|(?:^|\s)\(?(?:1|१|अ)\s*[.)]\s*",
+        body,
+        re.I,
+    )
+    candidates = [body]
+    if first_activity:
+        before = body[:first_activity.start()]
+        after = body[first_activity.end():]
+        prompt_end = re.search(r"[:.।]\s+", after)
+        if prompt_end and prompt_end.start() < 140:
+            after = after[prompt_end.end():]
+        candidates = [before, after]
+    cleaned = []
+    for candidate in candidates:
+        next_activity = RE_ACTIVITY_LABEL.search(candidate)
+        if next_activity:
+            candidate = candidate[:next_activity.start()]
+        candidate = re.sub(r"\s+", " ", candidate).strip(" :-–.")
+        candidate = RE_READING_DIRECTIVE.sub("", candidate).strip(" :-–.")
+        if len(re.sub(r"\W", "", candidate)) >= 80:
+            cleaned.append(candidate)
+    if not cleaned:
+        return None
+    return {
+        "kind": kind,
+        "title": "Uploaded passage" if kind == "passage" else "Uploaded poem",
+        "text": max(cleaned, key=len),
+    }
+
+
+def extract_reading_materials(questions: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Extract prose/poetry stimuli embedded in an uploaded model-paper question."""
+    materials = []
+    for question in questions:
+        if question.get("origin") != "model_paper":
+            continue
+        # Sub-questions under one passage all carry it in their heading: read it from there, so a
+        # sub-question's own text isn't taken as part of the passage, and keep it only once.
+        material = _reading_material(question.get("heading", "")) or _reading_material(question.get("text", ""))
+        if material and material not in materials:
+            materials.append(material)
+    return materials
 
 
 class DocumentParser:
@@ -555,6 +663,8 @@ class DocumentParser:
             return
         if strict and not is_question_like(text) and not instruction:
             return
+        if self.origin == "notes":
+            return  # a guide's study notes
         question_type = classify(instruction, text)
         if instruction and "?" not in text:
             label_free = re.sub(r"^\(?[A-Fअ-ई]\)\s*", "", instruction)
@@ -565,6 +675,7 @@ class DocumentParser:
             "origin": self.origin or "textbook",
             "question_type": question_type,
             "text": text,
+            "heading": instruction,  # the instruction (and any passage) this question sits under
             "marks": marks,
             "difficulty": "hard" if starred else estimate_difficulty(question_type, text, marks),
             "page": page,
@@ -681,18 +792,29 @@ class DocumentParser:
             # Navneet stars important questions: "*(2) How are Brazil and India different ...".
             line = re.sub(r"^[*✱]\s*", "", line)
             self.pending_star = True
-        q_head = RE_Q_HEAD.match(line)
+        q_head = q_heading(line)
         section_head = RE_SECTION_HEAD.match(line)
         top = RE_TOP_NUM.match(line)
+        if (
+            self.origin == "notes"
+            and not (top or self.sub_item(line))
+            and len(line) <= 200
+            and INSTRUCTION_WORDS.search(line)
+        ):
+            # An unnumbered instruction ("वाक्यरूपांतर : पुढील वाक्ये ...") ends the guide's notes.
+            self.close_group()
+            self.origin = "guide"
         group = self.group
 
         if self.source_type == "question_paper" and not self.paper_started:
-            if not (q_head or section_head):
+            if not (q_head is not None or section_head):
                 return True  # the paper's instructions above Q.1 are not questions
             self.paper_started = True
-        if q_head or section_head:
+        if q_head is not None or section_head:
             self.close_group()
-            rest = (q_head or section_head).group(2)
+            if self.origin == "notes":
+                self.origin = "guide"  # the notes are over: questions follow
+            rest = q_head if q_head is not None else section_head.group(2)
             self.group = Group(head=self.item([rest], page), q_prefixed=True)
             return True
 
@@ -731,8 +853,21 @@ class DocumentParser:
                 style = "letter"
             if style == "roman" and group.sub_style == "letter" and group.last_label in ("h", "u", "w"):
                 style = "letter"
+            if (
+                kind == "upper"
+                and group.sub_style == "letter"
+                and len(group.last_label) == 1
+                and ord(label.lower()) == ord(group.last_label) + 1
+            ):
+                style = "letter"  # a misprinted capital in the sequence: "(a) (b) (C) (d)"
             head = group.head.joined()
-            head_is_question = "?" in head if group.q_prefixed else bool(head) and not is_instruction(head)
+            # A Q-heading is itself a question if it asks one, unless the "?" is a misprint inside an
+            # instruction: "Are the sentences right or wrong. ? Rewrite the wrong ones".
+            head_is_question = (
+                ("?" in head and (head.rstrip().endswith("?") or not INSTRUCTION_WORDS.search(head)))
+                if group.q_prefixed
+                else bool(head) and not is_instruction(head)
+            )
             starts_sub = (
                 not head_is_question
                 and (group.sub_style is None or group.sub_style == style)
@@ -832,7 +967,7 @@ class DocumentParser:
             if RE_TASK_START.match(RE_TASK_LABEL.sub("", line)):
                 self.task = None  # the box has its own instruction: start from it
                 return False
-        if RE_BOX_HEADING.match(line) or RE_EXERCISE.match(line) or RE_Q_HEAD.match(line):
+        if RE_BOX_HEADING.match(line) or RE_EXERCISE.match(line) or q_heading(line) is not None:
             self.finish_task()
             return False
         if RE_CAPTION.match(line):
@@ -949,7 +1084,12 @@ class DocumentParser:
             if self.source_type == "guide":
                 self.origin = "textbook"
             return True
-        if RE_ADDITIONAL.search(line) and self.source_type == "guide":
+        if self.source_type == "guide" and RE_GUIDE_NOTES.match(line):
+            self.close_group()
+            self.last_top = 0
+            self.origin = "notes"  # until the next question heading, section or lesson
+            return True
+        if self.source_type == "guide" and (RE_ADDITIONAL.search(line) or RE_GUIDE_SECTION.match(line)):
             self.close_group()
             self.last_top = 0
             self.origin = "guide"
@@ -973,7 +1113,9 @@ class DocumentParser:
         if consumed:
             return True
         if self.collect_instructions:
-            if RE_Q_HEAD.match(line) or RE_SECTION_HEAD.match(line):
+            if RE_PAPER_HEADER_META.match(line):
+                return True
+            if q_heading(line) is not None or RE_SECTION_HEAD.match(line):
                 self.collect_instructions = False
                 return False
             text = re.sub(rf"^\(?{NUM}\s*[.)]\s*", "", line).strip()
@@ -1039,6 +1181,12 @@ class DocumentParser:
                 labels = RE_FIGURE_LABELS.match(line)
                 if labels and self.last_top and to_int(labels.group(1)) == self.last_top + 1:
                     line = line[labels.end():]
+                if RE_END_STARS.match(line):
+                    rest = lines[index + 1:]
+                    if self.source_type == "textbook" and self.in_exercise and all(not l or RE_PAGE_NUMBER.match(l) for l in rest):
+                        self.close_group()
+                        self.in_exercise = False
+                    continue
                 if RE_STAR.fullmatch(line):
                     self.pending_star = True  # the star belongs to the question below it
                     continue
@@ -1063,6 +1211,20 @@ class DocumentParser:
         self.finish_task()
         self.close_group()
         self.finish_lesson()
+        if self.source_type in ("guide", "question_paper"):
+            for region in self.regions:
+                region_questions = [
+                    question
+                    for question in self.questions
+                    if question.get("origin") == "model_paper"
+                    and question.get("lesson_title") == region.title
+                ]
+                region.reading_materials = extract_reading_materials(region_questions)
+            self.questions = [
+                question
+                for question in self.questions
+                if not extract_reading_materials([question])
+            ]
         return {
             "questions": self.questions,
             "model_papers": [
@@ -1072,6 +1234,7 @@ class DocumentParser:
                     "duration_minutes": region.duration_minutes,
                     "general_instructions": region.general_instructions,
                     "sections": region.sections,
+                    "reading_materials": region.reading_materials,
                 }
                 for region in self.regions
                 if region.sections

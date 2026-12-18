@@ -1,6 +1,6 @@
 import { Alert, Button, Card, EmptyState } from "../components/ui.jsx";
 import { api } from "../lib/api.js";
-import { LANGUAGES, label } from "../lib/constants.js";
+import { LANGUAGES, gradeLabel, label } from "../lib/constants.js";
 import { useLoad } from "../lib/hooks.js";
 
 export default function PapersPage({ navigate }) {
@@ -29,7 +29,7 @@ export default function PapersPage({ navigate }) {
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold text-slate-800">{paper.title}</p>
               <p className="text-xs text-slate-500">
-                {paper.board} · {paper.subject} · {label(LANGUAGES, paper.language)}
+                {paper.board} · {gradeLabel(paper.grade)} · {paper.subject} · {label(LANGUAGES, paper.language)}
                 {paper.has_marathi && paper.language !== "mr" && " + Marathi"} · {paper.total_marks} marks ·{" "}
                 {paper.counts.easy}/{paper.counts.medium}/{paper.counts.hard} easy/medium/difficult ·{" "}
                 {new Date(paper.created_at).toLocaleDateString()}

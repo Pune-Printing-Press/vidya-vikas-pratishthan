@@ -141,6 +141,34 @@ class TextbookTests(unittest.TestCase):
         self.assertEqual(by_text["Will the direction of force change?"]["difficulty"], "medium")
         self.assertEqual(result["model_papers"], [])
 
+    def test_exercise_headings_labels_and_end_marks(self):
+        pages = [
+            (1, "Contents\n1. Field Visit ........ 1\n2. Location and Extent ........ 4\n3. Climate ........ 9\n4. Drainage ........ 15"),
+            (3, "1. Field Visit\nA field visit is a way of learning.\nExercise\nAnswer in short :\n"
+                "(1) Make a report on your field visit.\n(2) Outline the importance of field-visit.\n* * *\n8"),
+            (4, "Preface :\nFriends! Since 6th standard we have been studying Geography.\n2. Location and Extent\n"
+                "India and Brazil are large countries.\nExercise\n"
+                # "Q 1." with a space, and a misprinted "?" inside the instruction
+                "Q 1. Are the sentences right or wrong. ? Rewrite\nthe wrong ones\n"
+                "(a) Brazil is mainly located in the Southern\nHemisphere.\n(b) Tropic of Capricorn passes through India.\n"
+                "Q 2. Select the correct option\n(a) India's southernmost point is known as :\n(1) Lakshadweep (2) Indira Point\n"
+                "(b) Which country is larger?\n(1) India (2) Brazil\n"
+                # a capital letter in the sequence is still the next part
+                "(C) Both the countries have ........... type of\ngovernment.\n(1) Military (2) Republic\n"
+                "* * *\nQ 3. What is the capital of Brazil?\n13"),
+        ]
+        result = parse_document(pages, "textbook", "en")
+        self.assertEqual(texts(result, lesson_number="1"), [
+            "Answer in short: Make a report on your field visit.",
+            "Answer in short: Outline the importance of field-visit.",  # the preface on the next page is not part of it
+        ])
+        lesson2 = texts(result, lesson_number="2")
+        self.assertEqual(len(lesson2), 6, lesson2)
+        self.assertTrue(lesson2[0].endswith("Brazil is mainly located in the Southern Hemisphere."))
+        self.assertTrue(lesson2[4].startswith("Select the correct option: Both the countries have"))
+        # "* * *" in the middle of a page (the other column's end) does not end the exercise.
+        self.assertEqual(lesson2[5], "What is the capital of Brazil?")
+
     def test_marathi_textbook(self):
         result = parse_document(TEXTBOOK_MR, "textbook", "mr")
         self.assertEqual(
@@ -184,6 +212,51 @@ class GuideTests(unittest.TestCase):
             sections,
             [("mcq", 2, 0), ("short_answer", 3, 1), ("short_answer", 2, 2), ("long_answer", 1, 5)],
         )
+
+
+    def test_guide_sections_notes_and_misread_question_numbers(self):
+        english = [
+            (1, """Chapter 1 Gravitation
+IMPORTANT POINTS
+1.1 Free fall :
+(1) What is free fall?
+(2) An object falling only under gravity is in free fall.
+QUESTIONS AND ANSWERS
+Q. E¥ Give scientific reasons : (2 marks each)
+(1) The moon does not fall on the earth.
+(2) Ice floats on water.
+Practice Set 1.1
+(1) Find the weight of a 5 kg mass.
+2 MARKS QUESTIONS
+(1) State Kepler's second law."""),
+        ]
+        result = parse_document(english, "guide", "en")
+        # Study notes are left out, also a point that asks a question.
+        self.assertFalse(any("free fall" in t for t in texts(result)))
+        # A boxed number misread by OCR ("Q. E¥") still heads its parts.
+        self.assertEqual(
+            texts(result, origin="guide"),
+            [
+                "Give scientific reasons : (2 marks each): The moon does not fall on the earth.",
+                "Give scientific reasons : (2 marks each): Ice floats on water.",
+                "State Kepler's second law.",
+            ],
+        )
+        # After a reprinted textbook exercise, a marks heading begins the guide's own questions again.
+        self.assertEqual(texts(result, origin="textbook"), ["Find the weight of a 5 kg mass."])
+
+        marathi = [
+            (1, """प्रकरण १ गुरुत्वाकर्षण
+महत्त्वाचे मुद्दे
+(1) मुक्त पतन म्हणजे काय?
+सरावसंच १.१
+(1) 5 kg वस्तुमानाचे वजन काढा.
+१ गुणाचे लघूत्तरी प्रश्न
+(1) केप्लरचा दुसरा नियम लिहा."""),
+        ]
+        result = parse_document(marathi, "guide", "mr")
+        self.assertEqual(texts(result, origin="textbook"), ["5 kg वस्तुमानाचे वजन काढा."])
+        self.assertEqual(texts(result, origin="guide"), ["केप्लरचा दुसरा नियम लिहा."])
 
 
 BALBHARATI_MATHS = [
@@ -249,6 +322,104 @@ class BalbharatiTests(unittest.TestCase):
 
 
 class QuestionPaperTests(unittest.TestCase):
+    def test_uploaded_paper_preserves_unseen_passage_and_poem_as_reading_material(self):
+        passage = (
+            "The students visited a stream near their school each week. They recorded the litter, "
+            "spoke with nearby residents and found that a blocked drain carried waste into the water. "
+            "Together, the students and residents cleared the drain, planted grasses along the bank "
+            "and made a regular cleaning schedule. By the end of the term, the stream flowed more "
+            "freely. Their work showed that careful observation and teamwork can improve a shared place."
+        )
+        poem = (
+            "At dawn the patient fields awake, the silver river turns and shines. "
+            "The sparrows stitch the sky with song above the orchard vines. "
+            "A seedling lifts its folded hands; the wind moves softly through the grain. "
+            "The day reminds us care and hope can bring the earth to life again."
+        )
+        result = parse_document(
+            [
+                (
+                    1,
+                    f"""Q.1 (A) Read the following passage and complete the activities.
+A1. Answer the following question.
+{passage}
+A2. Suggest a suitable title.
+Q.2 (A) Read the following poem and answer the activities.
+{poem}
+A1. State the central idea of the poem.
+""",
+                )
+            ],
+            "question_paper",
+            "en",
+        )
+
+        materials = result["model_papers"][0]["reading_materials"]
+        self.assertEqual([item["kind"] for item in materials], ["passage", "poem"])
+        self.assertIn("blocked drain", materials[0]["text"])
+        self.assertIn("patient fields", materials[1]["text"])
+        self.assertNotIn("Answer the following question", materials[0]["text"])
+        self.assertFalse(any("Read the following passage" in q["text"] for q in result["questions"]))
+
+    def test_marathi_reading_material_is_extracted_without_activity_prompt(self):
+        passage = (
+            "गावातील विद्यार्थ्यांनी नदीची स्वच्छता करण्यासाठी एकत्र काम केले. त्यांनी नदीकाठचा कचरा "
+            "गोळा केला, झाडे लावली आणि गावकऱ्यांना स्वच्छतेचे महत्त्व समजावून सांगितले. त्यांच्या "
+            "प्रयत्नांमुळे नदीचे पाणी स्वच्छ झाले आणि परिसरातील लोकांना स्वच्छतेची सवय लागली."
+        )
+        result = parse_document(
+            [
+                (
+                    1,
+                    f"""प्र. १ (अ) खालील गद्यांश वाचून कृती करा.
+{passage}
+१) गद्यांशाचा मुख्य विचार लिहा.
+२) विद्यार्थ्यांनी केलेली कोणतीही दोन कामे लिहा.
+""",
+                )
+            ],
+            "question_paper",
+            "mr",
+        )
+
+        materials = result["model_papers"][0]["reading_materials"]
+        self.assertEqual([item["kind"] for item in materials], ["passage"])
+        self.assertIn("विद्यार्थ्यांनी नदीची स्वच्छता", materials[0]["text"])
+        self.assertNotIn("कृती करा", materials[0]["text"])
+        self.assertNotIn("मुख्य विचार", materials[0]["text"])
+
+    def test_paper_header_fields_are_not_added_to_general_instructions(self):
+        pages = [
+            (
+                1,
+                """Special Practice Exam
+History and Political Science
+Std. : 10th
+Seat No. : __________
+Date : __________
+Time : 2 Hours
+Total Marks : 40
+Notes :
+1) All the activities/questions are compulsory.
+Std. : 10th
+Seat No. : __________
+Date : __________
+10Q119-1A
+Q.1 (A) Choose the correct option.
+(1) Who was the founder?
+""",
+            )
+        ]
+        result = parse_document(pages, "question_paper", "en")
+
+        (paper,) = result["model_papers"]
+        self.assertEqual(paper["duration_minutes"], 120)
+        self.assertEqual(paper["total_marks"], 40)
+        self.assertEqual(
+            paper["general_instructions"],
+            ["All the activities/questions are compulsory."],
+        )
+
     def test_marathi_question_paper(self):
         result = parse_document(PAPER_MR, "question_paper", "mr")
         (paper,) = result["model_papers"]

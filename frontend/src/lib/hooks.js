@@ -1,18 +1,33 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, withQuery } from "./api.js";
+import { DEFAULT_GRADE, GRADES } from "./constants.js";
 
-/** Subjects already uploaded for a board, for suggestions and pickers. */
-export function useSubjects(board, refreshKey = 0) {
+/** The standard being worked on, remembered between pages and visits. */
+export function useGrade() {
+  const [grade, setGrade] = useState(() => {
+    const saved = Number(window.localStorage.getItem("grade"));
+    return GRADES.includes(saved) ? saved : DEFAULT_GRADE;
+  });
+  const choose = useCallback((value) => {
+    const number = Number(value);
+    window.localStorage.setItem("grade", String(number));
+    setGrade(number);
+  }, []);
+  return [grade, choose];
+}
+
+/** Subjects already uploaded for a board and standard, for suggestions and pickers. */
+export function useSubjects(board, grade = DEFAULT_GRADE, refreshKey = 0) {
   const [subjects, setSubjects] = useState([]);
   useEffect(() => {
     let active = true;
-    api(withQuery("/subjects", { board }))
+    api(withQuery("/subjects", { board, grade }))
       .then((data) => active && setSubjects(data.subjects))
       .catch(() => active && setSubjects([]));
     return () => {
       active = false;
     };
-  }, [board, refreshKey]);
+  }, [board, grade, refreshKey]);
   return subjects;
 }
 

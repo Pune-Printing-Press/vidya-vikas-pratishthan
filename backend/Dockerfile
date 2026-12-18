@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY __init__.py bank.py main.py parser.py ./backend/
+COPY *.py ./backend/
 
 EXPOSE 8000
 

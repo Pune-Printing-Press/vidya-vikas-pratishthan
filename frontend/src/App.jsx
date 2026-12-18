@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./lib/api.js";
 import BankPage from "./pages/BankPage.jsx";
+import CheckPage from "./pages/CheckPage.jsx";
 import PaperPage from "./pages/PaperPage.jsx";
 import PapersPage from "./pages/PapersPage.jsx";
 import UploadPage from "./pages/UploadPage.jsx";
@@ -19,6 +20,13 @@ const pages = [
     title: "Question bank",
     description: "Lesson-wise questions from every upload. Download any bank as a PDF.",
     component: BankPage,
+  },
+  {
+    id: "check",
+    label: "Medium check",
+    title: "English and Marathi medium check",
+    description: "Compares the English and Marathi editions of every textbook and guide, lesson by lesson.",
+    component: CheckPage,
   },
   {
     id: "paper",

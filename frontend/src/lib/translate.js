@@ -34,7 +34,16 @@ export async function translatePaper(translator, paper, onProgress) {
   const total =
     2 +
     paper.general_instructions.length +
-    paper.sections.reduce((sum, s) => sum + 2 + s.questions.length + s.questions.filter((q) => q.answer).length, 0);
+    paper.sections.reduce(
+      (sum, s) =>
+        sum +
+        2 +
+        s.questions.length +
+        s.questions.filter((q) => q.answer).length +
+        (s.stimulus ? 1 : 0) +
+        (s.stimulus_title ? 1 : 0),
+      0,
+    );
   let done = 0;
   const step = () => onProgress?.(Math.round((++done / total) * 100));
 
@@ -61,6 +70,8 @@ export async function translatePaper(translator, paper, onProgress) {
     const translated = {
       title: await translate(section.title),
       instructions: await translate(section.instructions),
+      stimulus_title: section.stimulus_title ? await translate(section.stimulus_title) : "",
+      stimulus: section.stimulus ? await translate(section.stimulus) : "",
       questions: [],
     };
     for (const question of section.questions) {

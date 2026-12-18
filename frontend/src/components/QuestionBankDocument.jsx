@@ -166,7 +166,7 @@ export default function QuestionBankDocument({
                       className="rounded-md px-2 py-1 font-semibold text-brand ring-1 ring-inset ring-slate-300 hover:bg-blue-50"
                       key={part.id}
                       onClick={() => onDownloadLesson(lesson, part.id)}
-                      title={`Download ${part.id === "all" ? "all questions" : part.label + " questions"} of this lesson as a PDF`}
+                      title={`Download ${part.id === "all" ? "all questions" : part.heading.toLowerCase()} of this lesson as a PDF`}
                       type="button"
                     >
                       {part.label}

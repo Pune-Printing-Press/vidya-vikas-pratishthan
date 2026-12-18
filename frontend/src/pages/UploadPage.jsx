@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
-import { Alert, Button, Card, EmptyState, Field, Segmented, SubjectInput, inputClass } from "../components/ui.jsx";
+import { Alert, Button, Card, EmptyState, Field, GradeSelect, Segmented, SubjectInput, inputClass } from "../components/ui.jsx";
 import { api } from "../lib/api.js";
-import { BOARDS, LANGUAGES, SOURCE_TYPES, label } from "../lib/constants.js";
+import { BOARDS, LANGUAGES, SOURCE_TYPES, gradeLabel, label } from "../lib/constants.js";
 import { MEDIUMS, bookLanguage } from "../lib/mediums.js";
-import { useLoad, useSubjects } from "../lib/hooks.js";
+import { useGrade, useLoad, useSubjects } from "../lib/hooks.js";
 
 const BATCH_PAGES = 20;
 const BATCH_CHARS = 1_500_000; // keeps each request far below Vercel's 4.5 MB limit
@@ -27,6 +27,7 @@ async function withRetry(request) {
 
 export default function UploadPage({ navigate }) {
   const [board, setBoard] = useState("SSC");
+  const [grade, setGrade] = useGrade();
   const [subject, setSubject] = useState("");
   const [medium, setMedium] = useState("en");
   const language = bookLanguage(medium, subject); // the language the PDF is read (and OCR'd) in
@@ -37,7 +38,7 @@ export default function UploadPage({ navigate }) {
   const [formError, setFormError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const stopRequested = useRef(false);
-  const subjects = useSubjects(board, refreshKey);
+  const subjects = useSubjects(board, grade, refreshKey);
   const uploads = useLoad(() => api("/sources"), [refreshKey]);
   const running = job?.state === "running";
 
@@ -103,7 +104,7 @@ export default function UploadPage({ navigate }) {
     try {
       source = await api("/sources", {
         method: "POST",
-        body: { board, subject, language, source_type: sourceType, file_name: file.name, total_pages: pdf.numPages },
+        body: { board, grade, subject, language, source_type: sourceType, file_name: file.name, total_pages: pdf.numPages },
       });
     } catch (error) {
       return setFormError(error.message);
@@ -128,9 +129,14 @@ export default function UploadPage({ navigate }) {
     <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
       <Card title="Upload a PDF" description="Questions are found lesson by lesson and saved to the subject's question bank.">
         <form className="space-y-5" onSubmit={handleSubmit}>
-          <Field label="Board" required>
-            <Segmented name="Board" onChange={setBoard} options={BOARDS} value={board} />
-          </Field>
+          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
+            <Field label="Board" required>
+              <Segmented name="Board" onChange={setBoard} options={BOARDS} value={board} />
+            </Field>
+            <Field hint="The class the book is for." label="Standard" required>
+              <GradeSelect onChange={setGrade} value={grade} />
+            </Field>
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field hint="Use the same name for the English and Marathi books." label="Subject" required>
               <SubjectInput onChange={setSubject} subjects={subjects} value={subject} />
@@ -231,7 +237,7 @@ export default function UploadPage({ navigate }) {
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold text-slate-800">{source.file_name}</p>
                 <p className="text-xs text-slate-500">
-                  {source.board} · {source.subject} · {label(LANGUAGES, source.language)} ·{" "}
+                  {source.board} · {gradeLabel(source.grade)} · {source.subject} · {label(LANGUAGES, source.language)} ·{" "}
                   {label(SOURCE_TYPES, source.source_type)} · {source.question_count} questions
                   {source.status !== "ready" && (
                     <span className="ml-1 font-semibold text-amber-700">

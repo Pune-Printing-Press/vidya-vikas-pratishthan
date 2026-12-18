@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
 import QuestionBankDocument, { lessonId, lessonName } from "../components/QuestionBankDocument.jsx";
-import { Alert, Button, Card, EmptyState, Field, Segmented, inputClass } from "../components/ui.jsx";
+import { Alert, Button, Card, EmptyState, Field, GradeSelect, Segmented, inputClass } from "../components/ui.jsx";
 import { api, withQuery } from "../lib/api.js";
-import { BANK_PARTS, BOARDS, DIFFICULTIES, LANGUAGES, SOURCE_TYPES, label } from "../lib/constants.js";
-import { useLoad, useSubjects } from "../lib/hooks.js";
+import { BANK_PARTS, BOARDS, DIFFICULTIES, LANGUAGES, SOURCE_TYPES, gradeLabel, label } from "../lib/constants.js";
+import { useGrade, useLoad, useSubjects } from "../lib/hooks.js";
 import { MEDIUMS, bookLanguage, subjectName, subjectsFor } from "../lib/mediums.js";
 import { printDocument } from "../lib/print.js";
 
@@ -44,7 +44,7 @@ function SourceBank({ sourceId, navigate }) {
   if (loading && !data) return <p className="text-sm text-slate-500">Loading question bank…</p>;
   if (error) return <Alert>{error}</Alert>;
 
-  const { source, lessons } = data;
+  const { source, lessons, reprinted } = data;
   const title = `${source.subject} – Question Bank`;
   return (
     <div className="space-y-5">
@@ -52,7 +52,7 @@ function SourceBank({ sourceId, navigate }) {
         <div>
           <p className="text-sm font-semibold text-slate-800">{source.file_name}</p>
           <p className="text-xs text-slate-500">
-            {label(SOURCE_TYPES, source.source_type)} · {countQuestions(lessons)} questions in {lessons.length} lessons
+            {gradeLabel(source.grade)} · {label(SOURCE_TYPES, source.source_type)} · {countQuestions(lessons)} questions in {lessons.length} lessons
           </p>
         </div>
         <div className="flex gap-2">
@@ -68,6 +68,12 @@ function SourceBank({ sourceId, navigate }) {
         <Alert tone="warning">
           This upload stopped at page {source.pages_done} of {source.total_pages}, so some lessons may be missing.
         </Alert>
+      )}
+      {reprinted > 0 && (
+        <p className="text-sm text-slate-500 print:hidden">
+          {reprinted} textbook exercise questions reprinted in this guide are not listed: they appear under Textbook questions
+          from the textbook itself, and their answers here are used for answer keys.
+        </p>
       )}
       {lessons.length ? (
         <div className="rounded-xl border border-slate-200 shadow-sm print:border-0 print:shadow-none">
@@ -89,18 +95,19 @@ function SourceBank({ sourceId, navigate }) {
 
 function SubjectBank() {
   const [board, setBoard] = useState("SSC");
+  const [grade, setGrade] = useGrade();
   const [subject, setSubject] = useState("");
   const [medium, setMedium] = useState("en");
   const [part, setPart] = useState("all");
   const [lessonFilter, setLessonFilter] = useState("all");
   const [printing, setPrinting] = useState(null); // {lesson, part}: one lesson being saved as its own PDF
-  const subjects = useSubjects(board);
+  const subjects = useSubjects(board, grade);
   const mediumSubjects = subjectsFor(medium, subjects);
   const chosen = subject && mediumSubjects.includes(subject) ? subject : mediumSubjects[0] || "";
   const language = bookLanguage(medium, chosen);
   const { data, error, loading, reload } = useLoad(
-    () => (chosen ? api(withQuery("/question-bank", { board, subject: chosen, language })) : Promise.resolve(null)),
-    [board, chosen, language],
+    () => (chosen ? api(withQuery("/question-bank", { board, grade, subject: chosen, language })) : Promise.resolve(null)),
+    [board, grade, chosen, language],
   );
 
   const activePart = printing ? printing.part : part; // a lesson's own PDF button picks its source
@@ -137,9 +144,12 @@ function SubjectBank() {
   return (
     <div className="space-y-5">
       <Card className="print:hidden">
-        <div className="grid gap-4 md:grid-cols-[auto_auto_minmax(0,1fr)] md:items-end">
+        <div className="grid gap-4 md:grid-cols-[auto_9rem_auto_minmax(0,1fr)] md:items-end">
           <Field label="Board">
             <Segmented name="Board" onChange={setBoard} options={BOARDS.map(({ id, label }) => ({ id, label }))} value={board} />
+          </Field>
+          <Field label="Standard">
+            <GradeSelect onChange={setGrade} value={grade} />
           </Field>
           <Field label="Medium">
             <Segmented name="Medium" onChange={setMedium} options={MEDIUMS} value={medium} />
@@ -180,7 +190,7 @@ function SubjectBank() {
               value={lessonFilter}
             />
             <p className="text-xs text-slate-500">
-              Download PDF saves the tab shown; each lesson also has PDF buttons for its textbook, Navneet and PYQ questions.
+              Download PDF saves the tab shown; each lesson also has PDF buttons for its textbook, guide and PYQ questions.
             </p>
           </div>
         )}
@@ -188,7 +198,7 @@ function SubjectBank() {
 
       {error && <Alert>{error}</Alert>}
       {loading && !data && chosen && <p className="text-sm text-slate-500">Loading question bank…</p>}
-      {!chosen && <EmptyState title={`No ${board} subjects yet`}>Upload a textbook or guide first.</EmptyState>}
+      {!chosen && <EmptyState title={`No ${board} ${gradeLabel(grade)} subjects yet`}>Upload a textbook or guide first.</EmptyState>}
       {data && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
@@ -234,7 +244,7 @@ function SubjectBank() {
               />
             </div>
           ) : (
-            <EmptyState title={`No ${partInfo ? partInfo.label : label(LANGUAGES, language)} questions for ${chosen}`}>
+            <EmptyState title={`No ${partInfo ? partInfo.heading.toLowerCase() : `${label(LANGUAGES, language)} questions`} for ${chosen}`}>
               {partInfo?.id === "pyq"
                 ? "Upload a previous year question paper for this subject (type: Question paper)."
                 : partInfo?.id === "guide"

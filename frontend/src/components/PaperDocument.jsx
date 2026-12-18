@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { DifficultyBadge } from "./ui.jsx";
+import { SUBJECT_MR } from "../lib/mediums.js";
+import { gradeLabel } from "../lib/constants.js";
 
 // Printable area of an A4 page with the @page margins in index.css (16 mm top/bottom, 15 mm sides).
 const PRINT_WIDTH = "180mm";
@@ -107,10 +109,13 @@ function useFitToPages(pages, deps) {
 const TEXT = {
   en: {
     time: "Time",
-    hours: "hrs",
-    minutes: "min",
+    hours: "Hours",
+    minutes: "Minutes",
     marks: "Total Marks",
-    instructions: "General instructions",
+    seat: "Seat No. :",
+    date: "Date :",
+    practice: "Practice Paper",
+    activity: "Activity Sheet",
     m: "marks",
     m1: "mark",
   },
@@ -119,7 +124,10 @@ const TEXT = {
     hours: "तास",
     minutes: "मिनिटे",
     marks: "एकूण गुण",
-    instructions: "सूचना",
+    seat: "बैठक क्र. :",
+    date: "दिनांक :",
+    practice: "सराव प्रश्नपत्रिका",
+    activity: "कृतिपत्रिका",
     m: "गुण",
     m1: "गुण",
   },
@@ -136,6 +144,52 @@ function duration(minutes, t) {
     .join(" ");
 }
 
+function isLanguageSubject(subject) {
+  return /english|marathi|hindi|sanskrit|इंग्रजी|मराठी|हिंदी|संस्कृत/i.test(
+    subject || "",
+  );
+}
+
+function PaperHeader({ paper, title, language, answerKey = false }) {
+  const t = TEXT[language] || TEXT.en;
+  const activitySheet = isLanguageSubject(paper.subject);
+  const subject =
+    language === "mr" ? SUBJECT_MR[paper.subject] || paper.subject : paper.subject;
+  return (
+    <header className="grid grid-cols-[1fr_2fr_1.15fr] border-2 border-black font-serif text-sm text-black">
+      <div className="flex min-w-0 flex-col justify-center border-r-2 border-black p-2 leading-6">
+        <p className="font-bold">{gradeLabel(paper.grade, { language, paper: true })}</p>
+        <p>
+          {t.seat} <span aria-hidden="true" className="inline-block w-16 border-b border-black align-baseline" />
+        </p>
+        <p>
+          {t.date} <span aria-hidden="true" className="inline-block w-16 border-b border-black align-baseline" />
+        </p>
+      </div>
+      <div className="flex min-w-0 flex-col items-center justify-center px-3 py-2 text-center">
+        {activitySheet && (
+          <span className="mb-1 border border-black px-1.5 py-0.5 text-xs">
+            {t.activity}
+          </span>
+        )}
+        <h1 className="break-words text-xl font-bold leading-tight">{title}</h1>
+        <p className="mt-1 break-words text-base font-semibold">{subject}</p>
+      </div>
+      <div className="flex min-w-0 flex-col justify-center border-l-2 border-black p-2 text-right leading-6">
+        <p className="font-bold">
+          {answerKey ? (language === "mr" ? "उत्तरसूची" : "Answer key") : t.practice}
+        </p>
+        <p>
+          {t.time} : {duration(paper.duration_minutes, t)}
+        </p>
+        <p className="font-bold">
+          {t.marks} : {paper.total_marks}
+        </p>
+      </div>
+    </header>
+  );
+}
+
 /**
  * A printable question paper. `content` holds the title, instructions and
  * sections in the language shown (the original or its Marathi translation).
@@ -146,7 +200,6 @@ export default function PaperDocument({
   language,
   showDifficulty,
 }) {
-  const t = TEXT[language] || TEXT.en;
   const [fitRef, fit] = useFitToPages(paper.pages, [
     paper,
     content,
@@ -156,7 +209,7 @@ export default function PaperDocument({
   let number = 0;
   return (
     <article
-      className={`print-area mx-auto overflow-x-auto bg-white px-4 py-8 print:overflow-visible print:p-0 ${paper.pages ? "" : "max-w-3xl sm:px-10"}`}
+      className={`print-area mx-auto overflow-x-auto bg-white px-4 py-8 font-serif print:overflow-visible print:p-0 ${paper.pages ? "" : "max-w-3xl sm:px-10"}`}
       lang={language}
     >
       {paper.pages > 0 && fit && (
@@ -174,46 +227,18 @@ export default function PaperDocument({
           paper.pages ? { width: PRINT_WIDTH, margin: "0 auto" } : undefined
         }
       >
-        {paper.pages > 0 && (
-          <div className="mb-3 flex justify-between text-xs font-semibold uppercase tracking-[0.08em] text-slate-700">
-            <span>Seat No. __________________</span>
-            <span>{paper.pages ? `(Pages ${paper.pages})` : ""}</span>
-          </div>
-        )}
-        <header className="text-center" data-block="">
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
-            {paper.board} · {paper.subject}
-          </p>
-          <h1 className="mt-2 text-2xl font-bold text-slate-900">
-            {content.title}
-          </h1>
-          {(paper.paper_type || paper.medium_label) && (
-            <p className="mt-1 text-sm font-medium text-slate-600">
-              {[
-                paper.paper_type?.label,
-                paper.medium_label && `${paper.medium_label} medium`,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-          )}
-        </header>
-        <div
-          className="mt-4 flex justify-between border-y-2 border-slate-900 py-2 text-sm font-semibold text-slate-900"
-          data-block=""
-        >
-          <span>
-            {t.time}: {duration(paper.duration_minutes, t)}
-          </span>
-          <span>
-            {t.marks}: {paper.total_marks}
-          </span>
+        <div data-block="">
+          <PaperHeader
+            language={language}
+            paper={paper}
+            title={content.title}
+          />
         </div>
 
         {content.general_instructions?.length > 0 && (
-          <div className="mt-4 text-sm leading-6 text-slate-800" data-block="">
-            <p className="font-semibold">{t.instructions}:</p>
-            <ol className="ml-5 list-decimal">
+          <div className="mt-3 border-b-2 border-black pb-3 text-sm italic leading-6 text-slate-900" data-block="">
+            <p className="font-semibold">{language === "mr" ? "सूचना :" : "Note :"}</p>
+            <ol className="ml-8 list-[lower-roman]">
               {content.general_instructions.map((line) => (
                 <li key={line}>{line}</li>
               ))}
@@ -228,7 +253,7 @@ export default function PaperDocument({
           );
           return (
             <section
-              className="mt-7"
+              className="mt-5"
               key={`${section.title}-${sectionIndex}`}
               style={
                 sectionIndex
@@ -237,27 +262,40 @@ export default function PaperDocument({
               }
             >
               <div
-                className="flex items-baseline justify-between gap-4 break-after-avoid"
+                className="relative border-t-2 border-black pt-2 text-center break-after-avoid"
                 data-block="with-next"
               >
-                <h2 className="text-base font-bold text-slate-900">
+                <h2 className="mx-auto inline-block max-w-[86%] border border-black px-3 py-1 text-base font-bold text-black">
                   {section.title}
                 </h2>
-                <span className="shrink-0 text-sm font-semibold text-slate-700">
-                  [{sectionMarks}]
+                <span className="absolute right-0 top-1 border border-black px-2 py-0.5 text-sm font-bold text-black">
+                  {sectionMarks}
                 </span>
               </div>
               {section.instructions && (
-                <p className="mt-0.5 text-sm italic text-slate-600">
+                <p className="mt-1 text-sm italic text-slate-800">
                   {section.instructions}
                 </p>
+              )}
+              {section.stimulus && (
+                <div
+                  className="my-3 break-inside-avoid border border-black px-4 py-3 text-[15px] leading-7 text-black"
+                  data-block=""
+                >
+                  {section.stimulus_title && (
+                    <p className="mb-2 text-center font-bold">
+                      {section.stimulus_title}
+                    </p>
+                  )}
+                  <p className="whitespace-pre-line">{section.stimulus}</p>
+                </div>
               )}
               <ol className="mt-3 space-y-3">
                 {section.questions.map((question) => {
                   number += 1;
                   return (
                     <li
-                      className="flex gap-3 break-inside-avoid text-[15px] leading-7"
+                      className="flex gap-3 break-inside-avoid text-[15px] leading-7 text-black"
                       data-block=""
                       key={question.id}
                       style={{ paddingBottom: "var(--question-gap, 0px)" }}
@@ -275,8 +313,8 @@ export default function PaperDocument({
                           </div>
                         )}
                       </div>
-                      <span className="shrink-0 text-sm text-slate-600">
-                        ({question.marks} {question.marks === 1 ? t.m1 : t.m})
+                      <span className="min-w-8 shrink-0 border border-black px-2 text-center text-sm font-semibold text-black">
+                        {question.marks}
                       </span>
                     </li>
                   );
@@ -316,32 +354,16 @@ export function AnswerKeyDocument({ paper, content, language }) {
   let number = 0;
   return (
     <article
-      className="print-area mx-auto max-w-3xl bg-white px-6 py-8 sm:px-10 print:max-w-none print:p-0"
+      className="print-area mx-auto max-w-3xl bg-white px-6 py-8 font-serif sm:px-10 print:max-w-none print:p-0"
       lang={language}
     >
-      {paper.pages > 0 && (
-        <div className="mb-3 flex justify-between text-xs font-semibold uppercase tracking-[0.08em] text-slate-700">
-          <span>{language === "mr" ? "आसन क्रमांक: __________________" : "Seat No. __________________"}</span>
-          <span>{language === "mr" ? `पाने: ${paper.pages}` : `(Pages ${paper.pages})`}</span>
-        </div>
-      )}
-      <header className="border-b-2 border-slate-900 pb-3 text-center">
-        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
-          {paper.board} · {paper.subject}
-        </p>
-        <h1 className="mt-2 text-2xl font-bold text-slate-900">
-          {content.title} – {k.key}
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          {[
-            paper.paper_type?.label,
-            `${t.marks}: ${paper.total_marks}`,
-            k.source,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-      </header>
+      <PaperHeader
+        answerKey
+        language={language}
+        paper={paper}
+        title={content.title}
+      />
+      <p className="mt-2 text-center text-sm text-slate-600">{k.source}</p>
       {content.sections.map((section, sectionIndex) => {
         const sectionMarks = section.questions.reduce((sum, question) => sum + question.marks, 0);
         return (

@@ -7,7 +7,10 @@ import re
 import unicodedata
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .language_content import CONTENT_MARKS, paper_sections as language_content_sections
+
 DIFFICULTIES = ("easy", "medium", "hard")
+LANGUAGE_CONTENT_MARKS = CONTENT_MARKS
 DIFFICULTY_LABELS = {"easy": "Easy", "medium": "Medium", "hard": "Difficult"}
 DEFAULT_MARKS = {"easy": 1, "medium": 2, "hard": 4}
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
@@ -48,25 +51,50 @@ def _lesson_sort(number: str, first_seq: int) -> Tuple[int, Tuple[int, ...], int
     return (1, (), first_seq)
 
 
-def dedupe(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+BANK_PARTS = ("textbook", "guide", "pyq")
+
+
+def bank_part(question: Dict[str, Any]) -> str:
+    """The list a question belongs to, by the book it was read from: "textbook" (the textbook's own
+    exercises), "guide" (the guide's own questions and its board papers), "pyq" (uploaded question
+    papers), or "reprint" (a textbook exercise printed again in the guide: kept only for its answer)."""
+    source_type = question.get("source_type")
+    if source_type == "question_paper":
+        return "pyq"
+    if source_type == "textbook":
+        return "textbook"
+    if source_type == "guide":
+        return "reprint" if question.get("origin") == "textbook" else "guide"
+    return "textbook" if question.get("origin") == "textbook" else "guide"  # records without a source type
+
+
+def separate(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The subject's textbook, guide and previous-year questions: each list strictly from its own
+    books, so a question printed in both the textbook and the guide is in both lists. Duplicates are
+    removed only within a list, and textbook exercises reprinted in the guide are left out."""
     seen = set()
-    unique = []
+    kept = []
     for question in questions:
-        key = question.get("text_key") or text_key(question["text"])
-        if key in seen:
+        part = bank_part(question)
+        key = (part, question.get("text_key") or text_key(question["text"]))
+        if part == "reprint" or key in seen:
             continue
         seen.add(key)
-        unique.append(question)
-    return unique
+        kept.append(question)
+    return kept
 
 
 def group_by_lesson(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Group questions into lessons, ordered by lesson number then first appearance.
 
-    Each lesson lists textbook questions, guide questions and previous-year paper questions (pyq).
+    Each lesson lists textbook questions, guide questions and previous-year paper questions (pyq),
+    by the book each was read from (see bank_part); textbook exercises reprinted in the guide are left out.
     """
     lessons: Dict[str, Dict[str, Any]] = {}
     for question in sorted(questions, key=lambda q: q.get("seq", 0)):
+        bucket = bank_part(question)
+        if bucket == "reprint":
+            continue
         key = question.get("lesson_key") or lesson_key(question.get("lesson_number", ""), question.get("lesson_title", ""))
         lesson = lessons.get(key)
         if lesson is None:
@@ -82,10 +110,6 @@ def group_by_lesson(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
             # Show the textbook's lesson title: a guide's OCR'd heading may be garbled.
             lesson["lesson_title"] = question.get("lesson_title") or lesson["lesson_title"]
             lesson["from_textbook"] = True
-        if question.get("source_type") == "question_paper":
-            bucket = "pyq"
-        else:
-            bucket = "textbook" if question.get("origin") == "textbook" else "guide"
         lesson[bucket].append(public_question(question))
 
     ordered = sorted(lessons.values(), key=lambda l: _lesson_sort(l["lesson_number"], l["first_seq"]))
@@ -93,6 +117,74 @@ def group_by_lesson(questions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
         lesson.pop("first_seq")
         lesson.pop("from_textbook", None)
     return ordered
+
+
+# Rule: the English- and Marathi-medium editions of a book (same board, subject and kind of book)
+# are translations of each other, so each lesson must give the same number of questions in every
+# medium. Question papers differ from year to year and language subjects are different books, so
+# neither is compared. A difference always means extraction went wrong in at least one edition.
+# Second rule: lessons are numbered 1, 2, 3 ... without gaps, so a lesson number that is missing
+# (in every medium, where the first rule can't see it) was lost or merged into its neighbour.
+PARALLEL_PARTS = ("textbook", "guide")
+
+
+def compares_mediums(subject: str) -> bool:
+    """Whether a subject's books exist as translated editions (not a language subject)."""
+    return not is_language_subject(subject)
+
+
+def medium_parity(questions: Iterable[Dict[str, Any]], mediums: Dict[str, Iterable[str]]) -> List[Dict[str, Any]]:
+    """Compare one subject's listed questions across mediums, lesson by lesson.
+
+    `questions` are the subject's bank questions in every language, already separated per
+    language (see separate); `mediums` maps each part to the languages that have a book of that
+    kind uploaded. A part is compared only when at least two mediums have one; a lesson missing
+    from one medium counts as 0 there, so a lesson the parser lost shows up as a mismatch.
+    """
+    questions = list(questions)
+    result = []
+    for part in PARALLEL_PARTS:
+        languages = sorted(set(mediums.get(part, ())), key=lambda code: (code != "en", code))
+        lessons: Dict[str, Dict[str, Any]] = {}
+        for question in sorted(questions, key=lambda q: q.get("seq", 0)):
+            language = question.get("language")
+            if language not in languages or bank_part(question) != part:
+                continue
+            key = question.get("lesson_key") or lesson_key(question.get("lesson_number", ""), question.get("lesson_title", ""))
+            lesson = lessons.setdefault(
+                key,
+                {
+                    "lesson_number": lesson_number(question.get("lesson_number", "")),
+                    "titles": {},
+                    "counts": {code: 0 for code in languages},
+                    "first_seq": question.get("seq", 0),
+                },
+            )
+            lesson["titles"].setdefault(language, question.get("lesson_title", "") or "Untitled lesson")
+            lesson["counts"][language] += 1
+
+        ordered = sorted(lessons.values(), key=lambda l: _lesson_sort(l["lesson_number"], l["first_seq"]))
+        compared = len(languages) >= 2
+        for lesson in ordered:
+            lesson.pop("first_seq")
+            lesson["matched"] = not compared or len(set(lesson["counts"].values())) == 1
+        totals = {code: sum(l["counts"][code] for l in ordered) for code in languages}
+        mismatched = sum(1 for lesson in ordered if not lesson["matched"])
+        whole = {int(l["lesson_number"]) for l in ordered if l["lesson_number"].isdigit()}
+        missing = [str(n) for n in range(1, max(whole, default=0)) if n not in whole]
+        result.append(
+            {
+                "part": part,
+                "mediums": languages,
+                "compared": compared,
+                "totals": totals,
+                "mismatched_lessons": mismatched,
+                "missing_lessons": missing,
+                "matched": compared and mismatched == 0 and not missing,
+                "lessons": ordered,
+            }
+        )
+    return result
 
 
 def public_question(question: Dict[str, Any]) -> Dict[str, Any]:
@@ -331,7 +423,12 @@ def simple_sections(selected: List[Dict[str, Any]], language: str = "en") -> Lis
     return sections
 
 
-def language_sections(selected: List[Dict[str, Any]], language: str = "en", subject: str = "") -> List[Dict[str, Any]]:
+def language_sections(
+    selected: List[Dict[str, Any]],
+    language: str = "en",
+    subject: str = "",
+    reading_materials: Optional[List[Dict[str, str]]] = None,
+) -> List[Dict[str, Any]]:
     """Fallback layout for 80-mark language papers, based on Maharashtra board formats.
 
     English is laid out as four prose/poetry/writing/literary sections plus the
@@ -340,8 +437,6 @@ def language_sections(selected: List[Dict[str, Any]], language: str = "en", subj
     """
     english = bool(re.search(r"english|इंग्रजी", subject or "", re.IGNORECASE))
     if english:
-        # Compact layout matching J-801 (HSC English): prose, poetry,
-        # writing skills and novel/literary genre.
         names = [
             ("SECTION I: PROSE", "Reading for comprehension, language study, summary and mind mapping."),
             ("SECTION II: POETRY", "Poetry and appreciation."),
@@ -369,8 +464,32 @@ def language_sections(selected: List[Dict[str, Any]], language: str = "en", subj
              ("सूचनांनुसार पत्र अथवा निबंध लिहा." if language == "mr" else "Write the letter or composition as instructed.")),
         ]
 
+    content = language_content_sections(language, reading_materials) if reading_materials is not None else []
+    if content:
+        if english:
+            names = [
+                ("SECTION III: LANGUAGE STUDY", "Complete the language activities as instructed."),
+                ("SECTION IV: TEXTUAL PASSAGES", "Read the given text and complete the activities."),
+                ("SECTION V: WRITING SKILLS", "Attempt the activities as instructed."),
+                ("SECTION VI: LITERARY GENRE", "Complete the literature activities as instructed."),
+            ]
+        elif language == "mr":
+            names = [
+                ("विभाग III: व्याकरण आणि भाषा", "व्याकरण व भाषेवरील कृती पूर्ण करा."),
+                ("विभाग IV: लेखन", "सूचनांनुसार लेखन कृती पूर्ण करा."),
+                ("विभाग V: साहित्यवाचन", "साहित्यवाचनावरील कृती पूर्ण करा."),
+                ("विभाग VI: पत्रलेखन", "सूचनांनुसार पत्रलेखन करा."),
+                ("विभाग VII: सर्जनशील लेखन", "सूचनांनुसार लेखन करा."),
+            ]
+        else:
+            names = [
+                ("SECTION III: LANGUAGE", "Complete the language activities."),
+                ("SECTION IV: READING", "Complete the reading activities."),
+                ("SECTION V: WRITING", "Complete the writing activities."),
+            ]
+
     if not selected:
-        return []
+        return content
     parts = max(1, min(len(names), len(selected)))
     bucket_sizes = [len(selected) // parts + (1 if index < len(selected) % parts else 0) for index in range(parts)]
     sections = []
@@ -388,7 +507,38 @@ def language_sections(selected: List[Dict[str, Any]], language: str = "en", subj
         sections[-1]["questions"].extend(
             [_paper_question(q, marks_for(q)) for q in selected[offset:]]
         )
-    return sections
+    return [*content, *sections]
+
+
+def prepend_language_content(
+    sections: List[Dict[str, Any]],
+    language: str,
+    reading_materials: Optional[List[Dict[str, str]]] = None,
+) -> List[Dict[str, Any]]:
+    """Adds scored unseen-reading and poetry sections before an uploaded paper pattern."""
+    content = language_content_sections(language, reading_materials)
+    if not sections:
+        return content
+    for index, section in enumerate(sections, CONTENT_MARKS // 10 + 1):
+        title = section["title"]
+        match = re.match(r"^((?:Q\.?|Que\.?|प्र\.?|प्रश्न)\s*)[0-9०-९]+(.*)$", title, re.I)
+        if match:
+            prefix = "प्र." if language == "mr" else "Q."
+            section["title"] = f"{prefix}{index}{match.group(2)}"
+    return [*content, *sections]
+
+
+def without_reading_sections(pattern: Dict[str, Any]) -> Dict[str, Any]:
+    """Removes model-paper slots that are replaced by the generated passage and poem."""
+    reading = re.compile(r"passage|poem|poetry|unseen|गद्यांश|उतारा|कविता", re.I)
+    return {
+        **pattern,
+        "sections": [
+            section
+            for section in pattern.get("sections", [])
+            if not reading.search(f"{section.get('title', '')} {section.get('instructions', '')}")
+        ],
+    }
 
 
 _SECTION_PREFIX = re.compile(r"^\s*(?:(?:q|que|प्र|प्रश्न)\s*\.?\s*[0-9०-९]{1,3}\s*[.):]?\s*)?(?:\(?[A-Fअ-ई]\)\s*)?", re.I)
@@ -507,6 +657,8 @@ def apply_translation(paper: Dict[str, Any], translated: Dict[str, Any]) -> Dict
             {
                 "title": source.get("title") or section["title"],
                 "instructions": source.get("instructions") or section.get("instructions", ""),
+                "stimulus_title": source.get("stimulus_title") or section.get("stimulus_title", ""),
+                "stimulus": source.get("stimulus") or section.get("stimulus", ""),
                 "questions": [
                     {**q, "text": texts.get(q["id"], q["text"]), "answer": answers.get(q["id"], q.get("answer", ""))}
                     for q in section["questions"]

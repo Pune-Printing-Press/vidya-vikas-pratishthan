@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import PaperDocument, { AnswerKeyDocument } from "../components/PaperDocument.jsx";
-import { Alert, Button, Card, EmptyState, Field, Segmented, inputClass } from "../components/ui.jsx";
+import { Alert, Button, Card, EmptyState, Field, GradeSelect, Segmented, inputClass } from "../components/ui.jsx";
 import { api, withQuery } from "../lib/api.js";
-import { BOARDS, DIFFICULTIES, LANGUAGES, label } from "../lib/constants.js";
-import { useLoad, useSubjects } from "../lib/hooks.js";
+import { BOARDS, DIFFICULTIES, LANGUAGES, gradeLabel, label } from "../lib/constants.js";
+import { useGrade, useLoad, useSubjects } from "../lib/hooks.js";
 import { MEDIUMS, NOT_IN_MEDIUM, bankLanguage, subjectName, subjectsFor } from "../lib/mediums.js";
 import { printDocument } from "../lib/print.js";
 import { TRANSLATOR_HELP, createMarathiTranslator, translatePaper, translatorSupported } from "../lib/translate.js";
@@ -34,6 +34,7 @@ function hours(minutes) {
 
 function CreatePaper({ navigate }) {
   const [board, setBoard] = useState("");
+  const [grade, setGrade] = useGrade();
   const [subject, setSubject] = useState("");
   const [medium, setMedium] = useState("en");
   const [paperType, setPaperType] = useState("");
@@ -42,16 +43,19 @@ function CreatePaper({ navigate }) {
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const subjects = useSubjects(board || "SSC");
+  const subjects = useSubjects(board || "SSC", grade);
   const language = bankLanguage(medium, subject);
   // Marathi / Semi papers in English and Marathi; a language paper stays in its own language.
   const bilingual = medium === "mr" && language === "en" && !/english|marathi|hindi|sanskrit/i.test(subject);
   const stats = useLoad(
-    () => (board && subject ? api(withQuery("/question-bank", { board, subject, language })) : Promise.resolve(null)),
-    [board, subject, language],
+    () => (board && subject ? api(withQuery("/question-bank", { board, grade, subject, language })) : Promise.resolve(null)),
+    [board, grade, subject, language],
   );
   const types = useLoad(() => (subject ? api(withQuery("/paper-types", { subject })) : Promise.resolve(null)), [subject]);
   const spec = types.data?.paper_types.find((item) => item.id === paperType);
+  const readingMarks =
+    types.data?.language_subject && spec?.marks === 80 ? 20 : 0;
+  const questionMarks = spec ? spec.marks - readingMarks : 0;
   const lessons = (stats.data?.lessons || []).filter((lesson) => lesson.lesson_number && lessonQuestions(lesson).length);
   const fullPortion = Boolean(spec?.full_portion);
   const pool = lessons
@@ -60,11 +64,17 @@ function CreatePaper({ navigate }) {
   const availableMarks = pool.reduce((sum, q) => sum + (q.marks || DEFAULT_MARKS[q.difficulty] || 2), 0);
   const percentTotal = DIFFICULTIES.reduce((sum, d) => sum + (Number(percent[d.id]) || 0), 0);
   const lessonsReady = fullPortion || chosenLessons.length > 0;
-  const enough = !spec || availableMarks >= spec.marks;
+  const enough = !spec || availableMarks >= questionMarks;
   const ready = board && subject && spec && lessonsReady && percentTotal === 100 && enough && title.trim();
 
   function chooseBoard(id) {
     setBoard(id);
+    setSubject("");
+    setChosenLessons([]);
+  }
+
+  function chooseGrade(value) {
+    setGrade(value);
     setSubject("");
     setChosenLessons([]);
   }
@@ -97,6 +107,7 @@ function CreatePaper({ navigate }) {
         method: "POST",
         body: {
           board,
+          grade,
           subject,
           language,
           paper_type: paperType,
@@ -119,7 +130,7 @@ function CreatePaper({ navigate }) {
   return (
     <Card title="Create a question paper" description="Questions are picked at random from the subject's question bank.">
       <form className="space-y-8" onSubmit={handleSubmit}>
-        <Step number="1" title="Choose the board">
+        <Step number="1" title="Choose the board and standard">
           <div className="grid gap-3 sm:grid-cols-2">
             {BOARDS.map((item) => (
               <button
@@ -135,6 +146,11 @@ function CreatePaper({ navigate }) {
                 <span className="text-sm text-slate-500">{item.description}</span>
               </button>
             ))}
+          </div>
+          <div className="mt-4 max-w-xs">
+            <Field label="Standard">
+              <GradeSelect onChange={chooseGrade} value={grade} />
+            </Field>
           </div>
         </Step>
 
@@ -153,7 +169,7 @@ function CreatePaper({ navigate }) {
 
         <Step disabled={!board} number="3" title="Choose the subject">
           {board && !subjects.length ? (
-            <EmptyState title={`No ${board} subjects yet`}>Upload a textbook or guide for this board first.</EmptyState>
+            <EmptyState title={`No ${board} ${gradeLabel(grade)} subjects yet`}>Upload a textbook or guide for this board first.</EmptyState>
           ) : (
             <Field label={medium === "mr" ? "विषय (Subject)" : "Subject"}>
               <select className={inputClass} onChange={(e) => chooseSubject(e.target.value)} required value={subject}>
@@ -254,7 +270,7 @@ function CreatePaper({ navigate }) {
           <div className="grid gap-4 sm:grid-cols-3">
             {DIFFICULTIES.map((d) => (
               <Field
-                hint={spec ? `≈ ${Math.round((spec.marks * (Number(percent[d.id]) || 0)) / 100)} marks` : undefined}
+                hint={spec ? `≈ ${Math.round((questionMarks * (Number(percent[d.id]) || 0)) / 100)} question marks` : undefined}
                 key={d.id}
                 label={`${d.label} (%)`}
               >
@@ -279,7 +295,12 @@ function CreatePaper({ navigate }) {
           </p>
           {spec && lessonsReady && !enough && (
             <p className="mt-1 text-sm font-medium text-red-600">
-              The chosen lessons have questions worth only {availableMarks} marks. Choose more lessons for a {spec.marks}-mark paper.
+              The chosen lessons have questions worth only {availableMarks} marks. Choose more lessons for the remaining {questionMarks} question marks.
+            </p>
+          )}
+          {readingMarks > 0 && (
+            <p className="mt-1 text-sm text-slate-500">
+              The 80-mark language paper reserves 10 marks for an unseen passage and 10 for poetry; the selected questions fill the remaining {questionMarks} marks.
             </p>
           )}
           <div className="mt-4">

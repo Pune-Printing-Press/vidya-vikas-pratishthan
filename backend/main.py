@@ -3,11 +3,11 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from pymongo import ASCENDING, DESCENDING, MongoClient
@@ -26,6 +26,11 @@ MAX_PAGE_CHARS = 60_000
 Board = Literal["SSC", "CBSE"]
 Language = Literal["en", "mr"]
 SourceType = Literal["textbook", "guide", "question_paper"]
+# Standard (class) of the books and papers. Everything uploaded before grades were recorded is
+# Std 10, so a record without a grade counts as DEFAULT_GRADE.
+DEFAULT_GRADE = 10
+Grade = Annotated[int, Field(ge=1, le=12)]
+GradeQuery = Annotated[int, Query(ge=1, le=12)]
 
 CORS_ORIGINS = [
     origin.strip()
@@ -85,6 +90,7 @@ def public_source(source: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "source_id": source["source_id"],
         "board": source["board"],
+        "grade": grade_of(source),
         "subject": source["subject"],
         "language": source["language"],
         "source_type": source["source_type"],
@@ -106,36 +112,46 @@ def public_paper(paper: Dict[str, Any]) -> Dict[str, Any]:
     )
     result = {key: paper.get(key) for key in keys}
     result["translations"] = result["translations"] or {}
+    result["grade"] = grade_of(paper)
     result["created_at"] = iso(paper.get("created_at"))
     return result
 
 
-def subject_filter(board: str, subject: str, language: Optional[str] = None) -> Dict[str, Any]:
-    query: Dict[str, Any] = {"board": board, "subject_key": bank.subject_key(subject)}
+def grade_of(record: Dict[str, Any]) -> int:
+    return int(record.get("grade") or DEFAULT_GRADE)
+
+
+def grade_filter(grade: int) -> Dict[str, Any]:
+    """Records of one standard; those saved before grades were recorded are Std 10."""
+    return {"grade": {"$in": [grade, None]}} if grade == DEFAULT_GRADE else {"grade": grade}
+
+
+def subject_filter(board: str, grade: int, subject: str, language: Optional[str] = None) -> Dict[str, Any]:
+    query: Dict[str, Any] = {"board": board, **grade_filter(grade), "subject_key": bank.subject_key(subject)}
     if language:
         query["language"] = language
     return query
 
 
-def load_bank(board: str, subject: str, language: str) -> List[Dict[str, Any]]:
+def load_bank(board: str, grade: int, subject: str, language: str) -> List[Dict[str, Any]]:
     try:
         questions = list(
-            get_database()["questions"].find(subject_filter(board, subject, language), {"_id": 0}).sort(
+            get_database()["questions"].find(subject_filter(board, grade, subject, language), {"_id": 0}).sort(
                 [("created_at", ASCENDING), ("seq", ASCENDING)]
             )
         )
     except PyMongoError as error:
         raise HTTPException(status_code=503, detail="Questions could not be loaded from MongoDB.") from error
-    return bank.dedupe(questions)
+    return bank.separate(questions)
 
 
-def find_pattern(board: str, subject: str, language: str) -> Optional[Dict[str, Any]]:
+def find_pattern(board: str, grade: int, subject: str, language: str) -> Optional[Dict[str, Any]]:
     subject_key = bank.subject_key(subject)
     if subject_key == "english" or subject_key.startswith("english ") or subject_key.endswith(" english"):
         return None
     try:
         patterns = list(
-            get_database()["patterns"].find(subject_filter(board, subject), {"_id": 0}).sort("created_at", DESCENDING)
+            get_database()["patterns"].find(subject_filter(board, grade, subject), {"_id": 0}).sort("created_at", DESCENDING)
         )
     except PyMongoError as error:
         raise HTTPException(status_code=503, detail="Model papers could not be loaded from MongoDB.") from error
@@ -160,15 +176,15 @@ def health_check() -> Dict[str, Any]:
 
 
 @app.get("/api/subjects")
-def list_subjects(board: Board) -> Dict[str, Any]:
+def list_subjects(board: Board, grade: GradeQuery = DEFAULT_GRADE) -> Dict[str, Any]:
     try:
-        sources = get_database()["sources"].find({"board": board}, {"_id": 0, "subject": 1, "subject_key": 1})
+        sources = get_database()["sources"].find({"board": board, **grade_filter(grade)}, {"_id": 0, "subject": 1, "subject_key": 1})
         subjects: Dict[str, str] = {}
         for source in sources:
             subjects.setdefault(source["subject_key"], source["subject"])
     except PyMongoError as error:
         raise HTTPException(status_code=503, detail="Subjects could not be loaded.") from error
-    return {"board": board, "subjects": sorted(subjects.values(), key=str.casefold)}
+    return {"board": board, "grade": grade, "subjects": sorted(subjects.values(), key=str.casefold)}
 
 
 # --------------------------------------------------------------------------- sources (uploads)
@@ -176,6 +192,7 @@ def list_subjects(board: Board) -> Dict[str, Any]:
 
 class SourceCreate(BaseModel):
     board: Board
+    grade: Grade = DEFAULT_GRADE
     subject: str = Field(min_length=1, max_length=80)
     language: Language
     source_type: SourceType
@@ -191,6 +208,7 @@ def create_source(request: SourceCreate) -> Dict[str, Any]:
     source = {
         "source_id": str(uuid4()),
         "board": request.board,
+        "grade": request.grade,
         "subject": subject,
         "subject_key": bank.subject_key(subject),
         "language": request.language,
@@ -257,7 +275,7 @@ def page_lessons_from_english(source: Dict[str, Any], pages: List[Any]) -> Optio
         return None
     database = get_database()
     english = database["sources"].find_one(
-        {**subject_filter(source["board"], source["subject"], "en"), "source_type": "textbook"}, {"_id": 0}
+        {**subject_filter(source["board"], grade_of(source), source["subject"], "en"), "source_type": "textbook"}, {"_id": 0}
     )
     if not english or abs(int(english.get("total_pages") or 0) - int(source["total_pages"])) > 2:
         return None
@@ -282,7 +300,7 @@ def guide_lessons_by_content(source: Dict[str, Any], pages: List[Any]) -> Option
     database = get_database()
     lessons = []
     for textbook in database["sources"].find(
-        {**subject_filter(source["board"], source["subject"], source["language"]), "source_type": "textbook"},
+        {**subject_filter(source["board"], grade_of(source), source["subject"], source["language"]), "source_type": "textbook"},
         {"_id": 0, "source_id": 1},
     ):
         questions = list(
@@ -309,7 +327,7 @@ def textbook_lessons(source: Dict[str, Any]) -> Optional[Dict[str, str]]:
     textbook_ids = [
         item["source_id"]
         for item in database["sources"].find(
-            {**subject_filter(source["board"], source["subject"], source["language"]), "source_type": "textbook"},
+            {**subject_filter(source["board"], grade_of(source), source["subject"], source["language"]), "source_type": "textbook"},
             {"_id": 0, "source_id": 1},
         )
     ]
@@ -327,7 +345,7 @@ def assign_lessons(source: Dict[str, Any], parsed: Dict[str, Any]) -> None:
     database = get_database()
     lessons = []
     textbooks = database["sources"].find(
-        {**subject_filter(source["board"], source["subject"], source["language"]), "source_type": "textbook"},
+        {**subject_filter(source["board"], grade_of(source), source["subject"], source["language"]), "source_type": "textbook"},
         {"_id": 0, "source_id": 1},
     )
     for textbook in textbooks:
@@ -363,6 +381,7 @@ def build_question_records(source: Dict[str, Any], parsed: Dict[str, Any]) -> Li
                 "question_id": str(uuid4()),
                 "source_id": source["source_id"],
                 "board": source["board"],
+                "grade": grade_of(source),
                 "subject": source["subject"],
                 "subject_key": source["subject_key"],
                 "language": source["language"],
@@ -429,6 +448,7 @@ def complete_source(source_id: str) -> Dict[str, Any]:
             "source_id": source_id,
             "source_name": source["file_name"],
             "board": source["board"],
+            "grade": grade_of(source),
             "subject": source["subject"],
             "subject_key": source["subject_key"],
             "language": source["language"],
@@ -465,8 +485,8 @@ def complete_source(source_id: str) -> Dict[str, Any]:
 
 
 @app.get("/api/sources")
-def list_sources(board: Optional[Board] = None, subject: Optional[str] = None) -> Dict[str, Any]:
-    query: Dict[str, Any] = {}
+def list_sources(board: Optional[Board] = None, subject: Optional[str] = None, grade: Optional[GradeQuery] = None) -> Dict[str, Any]:
+    query: Dict[str, Any] = grade_filter(grade) if grade else {}
     if board:
         query["board"] = board
     if subject:
@@ -499,18 +519,24 @@ def source_question_bank(source_id: str) -> Dict[str, Any]:
         questions = list(get_database()["questions"].find({"source_id": source_id}, {"_id": 0}))
     except PyMongoError as error:
         raise HTTPException(status_code=503, detail="Questions could not be loaded.") from error
-    return {"source": public_source(source), "lessons": bank.group_by_lesson(questions)}
+    return {
+        "source": public_source(source),
+        "lessons": bank.group_by_lesson(questions),
+        # A guide's reprints of the textbook exercises: not listed, only used for their answers.
+        "reprinted": sum(1 for question in questions if bank.bank_part(question) == "reprint"),
+    }
 
 
 # --------------------------------------------------------------------------- subject question bank
 
 
 @app.get("/api/question-bank")
-def subject_question_bank(board: Board, subject: str, language: Language) -> Dict[str, Any]:
-    questions = load_bank(board, subject, language)
-    pattern = find_pattern(board, subject, language)
+def subject_question_bank(board: Board, subject: str, language: Language, grade: GradeQuery = DEFAULT_GRADE) -> Dict[str, Any]:
+    questions = load_bank(board, grade, subject, language)
+    pattern = find_pattern(board, grade, subject, language)
     return {
         "board": board,
+        "grade": grade,
         "subject": subject,
         "language": language,
         # Papers can't print a textbook figure, so questions that need one are not counted as available.
@@ -520,6 +546,55 @@ def subject_question_bank(board: Board, subject: str, language: Language) -> Dic
         "model_paper": {"title": pattern["title"], "source_name": pattern["source_name"]} if pattern else None,
         "lessons": bank.group_by_lesson(questions),
     }
+
+
+PARITY_FIELDS = {
+    "_id": 0, "subject": 1, "subject_key": 1, "language": 1, "source_type": 1, "origin": 1, "lesson_number": 1,
+    "lesson_title": 1, "lesson_key": 1, "text_key": 1, "text": 1, "seq": 1, "created_at": 1,
+}
+
+
+@app.get("/api/medium-check")
+def medium_check(board: Board, subject: Optional[str] = None, grade: GradeQuery = DEFAULT_GRADE) -> Dict[str, Any]:
+    """The medium rule (see bank.medium_parity): every subject's English and Marathi editions of
+    the same textbook or guide, compared lesson by lesson. Works for any board and subject."""
+    source_query: Dict[str, Any] = {"board": board, **grade_filter(grade)}
+    if subject:
+        source_query["subject_key"] = bank.subject_key(subject)
+    try:
+        database = get_database()
+        sources = list(database["sources"].find(source_query, {"_id": 0}).sort("created_at", ASCENDING))
+        subjects: Dict[str, Dict[str, Any]] = {}
+        for source in sources:
+            if source["source_type"] not in bank.PARALLEL_PARTS or not bank.compares_mediums(source["subject"]):
+                continue
+            entry = subjects.setdefault(source["subject_key"], {"subject": source["subject"], "books": []})
+            entry["books"].append(source)
+        questions_by_subject: Dict[str, List[Dict[str, Any]]] = {key: [] for key in subjects}
+        if subjects:
+            cursor = database["questions"].find(
+                {"board": board, **grade_filter(grade), "subject_key": {"$in": list(subjects)}, "source_type": {"$in": list(bank.PARALLEL_PARTS)}},
+                PARITY_FIELDS,
+            ).sort([("created_at", ASCENDING), ("seq", ASCENDING)])
+            for question in cursor:
+                questions_by_subject[question["subject_key"]].append(question)
+    except PyMongoError as error:
+        raise HTTPException(status_code=503, detail="The medium check could not be loaded from MongoDB.") from error
+
+    report = []
+    for key, entry in sorted(subjects.items(), key=lambda item: item[1]["subject"].casefold()):
+        by_language: Dict[str, List[Dict[str, Any]]] = {}
+        for question in questions_by_subject[key]:
+            by_language.setdefault(question["language"], []).append(question)
+        listed = [q for questions in by_language.values() for q in bank.separate(questions)]
+        mediums: Dict[str, set] = {}
+        for book in entry["books"]:
+            mediums.setdefault(book["source_type"], set()).add(book["language"])
+        parts = bank.medium_parity(listed, mediums)
+        for part in parts:
+            part["books"] = [public_source(book) for book in entry["books"] if book["source_type"] == part["part"]]
+        report.append({"subject": entry["subject"], "parts": parts})
+    return {"board": board, "grade": grade, "subjects": report}
 
 
 class QuestionUpdate(BaseModel):
@@ -569,6 +644,7 @@ def delete_question(question_id: str) -> Dict[str, Any]:
 
 class PaperCreate(BaseModel):
     board: Board
+    grade: Grade = DEFAULT_GRADE
     subject: str = Field(min_length=1, max_length=80)
     language: Language = "en"
     # With paper_type: the percentage of the marks for each difficulty. Without: question counts.
@@ -602,7 +678,7 @@ def create_paper(request: PaperCreate) -> Dict[str, Any]:
     if sum(wanted.values()) > 150:
         raise HTTPException(status_code=400, detail="A paper can have at most 150 questions.")
 
-    questions = load_bank(request.board, request.subject, request.language)
+    questions = load_bank(request.board, request.grade, request.subject, request.language)
     if not questions:
         raise HTTPException(
             status_code=404,
@@ -613,12 +689,12 @@ def create_paper(request: PaperCreate) -> Dict[str, Any]:
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     selected = [dict(question) for question in selected]
-    attach_answers(selected, request.board, request.subject, request.language)
+    attach_answers(selected, request.board, request.grade, request.subject, request.language)
 
     subject = questions[0]["subject"]
     marathi = request.language == "mr"
     title = request.title.strip() or f"{request.board} {subject} {'प्रश्नपत्रिका' if marathi else 'Question Paper'}"
-    pattern = find_pattern(request.board, subject, request.language)
+    pattern = find_pattern(request.board, request.grade, subject, request.language)
     if pattern:
         sections = bank.pattern_sections(selected, pattern, request.language)
         general_instructions = pattern.get("general_instructions") or []
@@ -646,6 +722,7 @@ def create_paper(request: PaperCreate) -> Dict[str, Any]:
     paper = {
         "paper_id": str(uuid4()),
         "board": request.board,
+        "grade": request.grade,
         "subject": subject,
         "subject_key": bank.subject_key(subject),
         "language": request.language,
@@ -666,13 +743,13 @@ def create_paper(request: PaperCreate) -> Dict[str, Any]:
     return {**public_paper(paper), "note": note}
 
 
-def attach_answers(selected: List[Dict[str, Any]], board: str, subject: str, language: str) -> None:
+def attach_answers(selected: List[Dict[str, Any]], board: str, grade: int, subject: str, language: str) -> None:
     """Gives each selected question the answer printed in the subject's Navneet guide: its own
     answer for a guide question, otherwise the answer of the guide question it matches."""
     try:
         guide_answers = list(
             get_database()["questions"].find(
-                {**subject_filter(board, subject, language), "source_type": "guide", "answer": {"$nin": ["", None]}},
+                {**subject_filter(board, grade, subject, language), "source_type": "guide", "answer": {"$nin": ["", None]}},
                 {"_id": 0, "text": 1, "text_key": 1, "answer": 1, "lesson_number": 1},
             )
         )
@@ -690,7 +767,7 @@ def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
     if sum(percent.values()) != 100:
         raise HTTPException(status_code=400, detail="The easy, medium and difficult percentages must add up to 100.")
     spec = bank.paper_spec(request.paper_type, request.subject)
-    questions = bank.for_papers(load_bank(request.board, request.subject, request.language))
+    questions = bank.for_papers(load_bank(request.board, request.grade, request.subject, request.language))
     # Longer "questions" are nearly always OCR'd columns run together (a language paper's passage
     # question is allowed more); they stay in the bank (to be fixed there) but are left out of papers.
     longest = (900 if request.language == "mr" else 1200) if bank.is_language_subject(request.subject) else 500  # Devanagari lines are taller
@@ -705,26 +782,33 @@ def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
             raise HTTPException(status_code=400, detail="Choose the lessons this paper covers.")
         chosen = {bank.lesson_number(number) for number in request.lessons}
         questions = [q for q in questions if bank.lesson_number(q.get("lesson_number", "")) in chosen]
+    include_reading_materials = bank.is_language_subject(request.subject) and spec["marks"] == 80
+    pattern = find_pattern(request.board, request.grade, request.subject, request.language)
+    reading_materials = pattern.get("reading_materials", []) if pattern else []
+    question_marks = spec["marks"] - bank.LANGUAGE_CONTENT_MARKS if include_reading_materials else spec["marks"]
     # Answers first, so selection can prefer questions the Navneet guide answers.
-    attach_answers(questions, request.board, request.subject, request.language)
+    attach_answers(questions, request.board, request.grade, request.subject, request.language)
     try:
-        selected = bank.select_by_marks(questions, spec["marks"], percent)
+        selected = bank.select_by_marks(questions, question_marks, percent)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
     subject = questions[0]["subject"] if questions else request.subject
     marathi = request.language == "mr"
     title = request.title.strip() or f"{request.board} {subject} {'प्रश्नपत्रिका' if marathi else 'Question Paper'}"
-    pattern = find_pattern(request.board, subject, request.language)
     if pattern:
-        sections = bank.pattern_sections(selected, pattern, request.language, keep_marks=True)
+        layout_pattern = bank.without_reading_sections(pattern) if include_reading_materials else pattern
+        sections = bank.pattern_sections(selected, layout_pattern, request.language, keep_marks=True)
+        if include_reading_materials:
+            sections = bank.prepend_language_content(sections, request.language, reading_materials)
         general_instructions = pattern.get("general_instructions") or []
     else:
-        sections = (
-            bank.language_sections(selected, request.language, subject)
-            if spec["marks"] == 80
-            else bank.simple_sections(selected, request.language)
-        )
+        sections = bank.language_sections(
+            selected,
+            request.language,
+            subject,
+            reading_materials if include_reading_materials else None,
+        ) if spec["marks"] == 80 else bank.simple_sections(selected, request.language)
         general_instructions = []
     general_instructions = general_instructions or (
         ["सर्व प्रश्न सोडवणे आवश्यक आहे.", "उजवीकडील अंक पूर्ण गुण दर्शवितात."]
@@ -740,6 +824,7 @@ def create_typed_paper(request: PaperCreate) -> Dict[str, Any]:
     paper = {
         "paper_id": str(uuid4()),
         "board": request.board,
+        "grade": request.grade,
         "subject": subject,
         "subject_key": bank.subject_key(subject),
         "language": request.language,
@@ -776,8 +861,8 @@ def get_paper(paper_id: str) -> Dict[str, Any]:
 
 
 @app.get("/api/papers")
-def list_papers(board: Optional[Board] = None, subject: Optional[str] = None) -> Dict[str, Any]:
-    query: Dict[str, Any] = {}
+def list_papers(board: Optional[Board] = None, subject: Optional[str] = None, grade: Optional[GradeQuery] = None) -> Dict[str, Any]:
+    query: Dict[str, Any] = grade_filter(grade) if grade else {}
     if board:
         query["board"] = board
     if subject:
@@ -785,7 +870,7 @@ def list_papers(board: Optional[Board] = None, subject: Optional[str] = None) ->
     try:
         papers = list(
             get_database()["papers"]
-            .find(query, {"_id": 0, "paper_id": 1, "board": 1, "subject": 1, "language": 1, "title": 1,
+            .find(query, {"_id": 0, "paper_id": 1, "board": 1, "grade": 1, "subject": 1, "language": 1, "title": 1,
                           "total_marks": 1, "counts": 1, "created_at": 1, "translations": 1})
             .sort("created_at", DESCENDING)
             .limit(100)
@@ -796,6 +881,7 @@ def list_papers(board: Optional[Board] = None, subject: Optional[str] = None) ->
         "papers": [
             {
                 **{k: paper.get(k) for k in ("paper_id", "board", "subject", "language", "title", "total_marks", "counts")},
+                "grade": grade_of(paper),
                 "has_marathi": paper.get("language") == "mr" or "mr" in (paper.get("translations") or {}),
                 "created_at": iso(paper.get("created_at")),
             }
@@ -818,6 +904,8 @@ class TranslatedQuestion(BaseModel):
 class TranslatedSection(BaseModel):
     title: str = Field(max_length=300)
     instructions: str = Field("", max_length=1000)
+    stimulus_title: str = Field("", max_length=300)
+    stimulus: str = Field("", max_length=10_000)
     questions: List[TranslatedQuestion]
 
 
